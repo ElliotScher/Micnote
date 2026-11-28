@@ -441,6 +441,28 @@ std::expected<json, ApiError> ModelsSelect(Context &ctx, store::Db &db, const js
 // GCOVR_EXCL_BR_STOP
 
 // GCOVR_EXCL_BR_START: as above.
+std::expected<json, ApiError> RegisterConnector(Context &ctx, store::Db & /*db*/, const json &p) {
+  const auto def = p.find("definition");
+  if (def == p.end() || !def->is_object()) {
+    return std::unexpected(Invalid(R"("definition" must be a connector definition (an object))"));
+  }
+  if (auto added = ctx.schemas().Add(def->dump()); !added) {
+    return std::unexpected(Invalid(added.error()));
+  }
+  // What the planner can draft for it now.
+  const std::string connector = def->at("connector").get<std::string>();
+  const auto now = ctx.schemas().Snapshot();
+  json actions = json::array();
+  int version = 0;
+  for (const planner::ActionType *a : now->All()) {
+    if (a->connector == connector) {
+      actions.push_back(a->type);
+      version = a->version;
+    }
+  }
+  return json{{"connector", connector}, {"version", version}, {"actions", actions}};
+}
+
 std::expected<json, ApiError> CloudPreview(Context &ctx, store::Db &db, const json &p) {
   const auto item = IntParam(p, "item");
   if (!item) {
@@ -490,6 +512,7 @@ const std::map<std::string, Handler, std::less<>> &Methods() {
       {"actions.list@1", ActionsList},
       {"actions.get@1", ActionsGet},
       {"planner.cloud_preview@1", CloudPreview},
+      {"planner.register_connector@1", RegisterConnector},
   };
   // GCOVR_EXCL_BR_STOP
   return kMethods;
@@ -550,10 +573,12 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
                               .open = options_.open,
                               .timeout = options_.link_timeout,
                               .on_recording = {}};
-  // The built-in definitions always load (planner_schema_test.cpp).
-  schemas_ = planner::SchemaRegistry::Builtin().value_or(planner::SchemaRegistry());
+  lookups_ = std::make_unique<HostLookups>([this](const std::string &e) { Emit(e); },
+                                           options_.lookup_timeout);
+  if (!options_.fetch) {
+    options_.fetch = [this](const planner::Item &item) { return lookups_->Fetch(item); };
+  }
   cloud_deps_ = jobs::CloudDeps{.registry = &schemas_,
-                                .fetch = options_.fetch,
                                 .utc_offset = options_.utc_offset,
                                 .http = options_.http,
                                 .base_url = options_.claude_base_url.empty()
@@ -575,6 +600,8 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
       [[maybe_unused]] const auto queued = queue_->Submit("plan", rec, "{}");
     };
     queue_->Register("plan", [this](jobs::JobContext &ctx) { return RunPlan(ctx, plan_deps_); });
+    queue_->Register("redraft",
+                     [this](jobs::JobContext &ctx) { return RunRedraft(ctx, plan_deps_); });
   }
   if (options_.engine) {
     // Sync chains into transcription (§4.8).
@@ -591,7 +618,10 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
   }
 }
 
-Context::~Context() { queue_->Stop(); }
+Context::~Context() {
+  lookups_->Close();  // a job waiting for the app gives up at once
+  queue_->Stop();
+}
 
 Context::Submitted Context::Submit(std::string_view method, std::string_view params_json) {
   const auto reject = [](mn_status status, std::string code, std::string message) {
@@ -624,6 +654,22 @@ Context::Submitted Context::Submit(std::string_view method, std::string_view par
       return reject(MN_E_INVALID, "invalid_params", rec.error().message);
     }
     ref = *rec;
+  } else if (method == "planner.redraft@1") {
+    kind = "redraft";
+    if (!queue_->Handles(kind)) {
+      return reject(MN_E_MODEL, "no_engine", "no language model");
+    }
+    const auto action = IntParam(params, "action");
+    if (!action) {
+      return reject(MN_E_INVALID, "invalid_params", action.error().message);
+    }
+    const auto it = params.find("instruction");
+    if (it == params.end() || !it->is_string() || it->get<std::string>().empty() ||
+        it->get<std::string>().size() > jobs::kMaxInstruction) {
+      return reject(MN_E_INVALID, "invalid_params",
+                    R"("instruction" must be what to change, up to 2000 characters)");
+    }
+    ref = *action;
   } else if (method == "planner.cloud_draft@1") {
     kind = "cloud_draft";
     if (!queue_->Handles(kind)) {
@@ -717,8 +763,59 @@ void Context::Emit(const std::string &event_json) const {
   }
 }
 
+namespace {
+
+// The lookups' methods, which don't touch the store: they run without the
+// database, so the app can answer a lookup while a job waits for it.
+std::expected<json, ApiError> Lookups(Context &ctx, const json &p) {
+  const auto list = p.find("fetchers");
+  std::vector<std::string> names;
+  if (list == p.end() || !list->is_array()) {
+    return std::unexpected(Invalid(R"("fetchers" must be a list of lookup names)"));
+  }
+  for (const json &n : *list) {
+    if (!n.is_string()) {
+      return std::unexpected(Invalid(R"("fetchers" must be a list of lookup names)"));
+    }
+    names.push_back(n.get<std::string>());
+  }
+  if (const std::string why = ctx.lookups().SetAnswered(names); !why.empty()) {
+    return std::unexpected(Invalid(why));
+  }
+  return json{{"fetchers", ctx.lookups().Answered()}};
+}
+
+std::expected<json, ApiError> FetchResult(Context &ctx, const json &p) {
+  const auto req = p.find("req");
+  if (req == p.end() || !req->is_number_unsigned()) {
+    return std::unexpected(Invalid(R"("req" must be the request's number)"));
+  }
+  const bool error = p.contains("error");
+  if (error == p.contains("result")) {
+    return std::unexpected(Invalid(R"(give "result" or "error")"));
+  }
+  if (!ctx.lookups().Answer(req->get<std::uint64_t>(),
+                            error ? std::nullopt : std::optional<json>(p["result"]))) {
+    return std::unexpected(NotFound("no lookup " + req->dump() + " is waiting (it timed out?)"));
+  }
+  return json::object();
+}
+
+}  // namespace
+
 std::expected<std::string, ApiError> Context::Dispatch(std::string_view method,
                                                        std::string_view params_json) {
+  const bool lookups = method == "planner.lookups@1";
+  const bool answer = method == "planner.fetch_result@1";
+  if (lookups || answer) {
+    const json params =
+        params_json.empty() ? json::object() : json::parse(params_json, nullptr, false);
+    if (params.is_discarded() || !params.is_object()) {
+      return std::unexpected(Invalid("params must be a JSON object"));
+    }
+    return (lookups ? Lookups(*this, params) : FetchResult(*this, params))
+        .transform([](const json &result) { return result.dump(); });
+  }
   const auto m = Methods().find(method);
   if (m == Methods().end()) {
     return std::unexpected(ApiError{.status = MN_E_INVALID,

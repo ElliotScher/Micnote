@@ -136,7 +136,9 @@ class CliTest : public ::testing::Test {
                .keychain = keychain_,
                .in = no_input_ ? nullptr : &in_,
                .http = http_,
-               .claude_base_url = "http://mock"};
+               .claude_base_url = "http://mock",
+               .github_token = github_token_,
+               .github_base_url = github_base_url_};
   }
 
   [[nodiscard]] std::string out() const { return out_.str(); }
@@ -161,6 +163,8 @@ class CliTest : public ::testing::Test {
     no_input_ = false;
   }
   void set_http(std::shared_ptr<micnote::http::Client> h) { http_ = std::move(h); }
+  void set_github_token(std::string t) { github_token_ = std::move(t); }
+  void set_github_base_url(std::string u) { github_base_url_ = std::move(u); }
 
  private:
   fs::path dir_;
@@ -177,6 +181,8 @@ class CliTest : public ::testing::Test {
   std::istringstream in_;
   bool no_input_ = false;
   std::shared_ptr<micnote::http::Client> http_;
+  std::string github_token_;
+  std::string github_base_url_ = "http://github.mock";
   micnote::cli::Opener open_ =
       [this](const std::string &path) -> std::expected<std::unique_ptr<Transport>, TransportError> {
     if (path != "fake") {
@@ -690,7 +696,9 @@ class CliModels : public ::testing::Test {
         .keychain = nullptr,
         .in = nullptr,
         .http = {},
-        .claude_base_url = {}};
+        .claude_base_url = {},
+        .github_token = {},
+        .github_base_url = {}};
     const std::vector<std::string_view> views(args.begin(), args.end());
     return micnote::cli::Run(views, env);
   }
@@ -1014,6 +1022,15 @@ TEST_F(CliStore, PlanAndItsDrafts) {
   llm->fail = true;
   EXPECT_EQ(Run({"plan", "--recording", "1"}), 1);
   EXPECT_TRUE(err().contains("planning failed: the language model couldn't")) << err();
+  // A redo of one draft.
+  llm->fail = false;
+  ASSERT_EQ(Run({"db", "actions", "--recording", "1"}), 0);
+  const std::string action = out().substr(7, out().find(' ', 7) - 7);  // "action N (..."
+  EXPECT_EQ(Run({"plan", "--action", action, "--change", "add a title"}), 0) << err();
+  EXPECT_TRUE(out().starts_with("action " + action + " ")) << out();
+  EXPECT_TRUE(out().contains("draft by planner_local, revision 2")) << out();
+  EXPECT_EQ(Run({"plan", "--action", "999", "--change", "x"}), 1);
+  EXPECT_TRUE(err().contains("redoing the draft failed: no action 999")) << err();
   // Ctrl-C.
   set_wait([](std::chrono::milliseconds) { return false; });
   const int stopped = Run({"plan", "--recording", "1"});
@@ -1110,6 +1127,68 @@ TEST_F(CliStore, CloudPreviewAndDraft) {
   EXPECT_EQ(std::string(reinterpret_cast<const char *>(key.data()), key.size()), "sk-ant-test-key");
 }
 
+// Answers GitHub's repository list, and nothing else.
+class MockGitHubApi final : public micnote::http::Client {
+ public:
+  std::expected<micnote::http::Response, micnote::http::Error> Post(
+      const micnote::http::Request &request, const std::function<bool()> & /*go*/) override {
+    urls.push_back(request.url);
+    if (!up) {
+      return std::unexpected(micnote::http::Error::kConnect);
+    }
+    return micnote::http::Response{
+        .status = 200, .headers = {}, .body = R"([{"full_name":"me/budget"}])"};
+  }
+  std::vector<std::string> urls;
+  bool up = true;
+};
+
+TEST_F(CliStore, PlanWithGitHub) {
+  set_engine([] {
+    return std::expected<std::shared_ptr<micnote::asr::AsrEngine>, micnote::asr::AsrError>(
+        std::make_shared<WordsEngine>());
+  });
+  const auto llm = std::make_shared<PlanningLlm>();
+  set_llm([llm] {
+    return std::expected<std::shared_ptr<micnote::planner::Llm>, micnote::planner::LlmError>(llm);
+  });
+  ASSERT_EQ(
+      RunDaemon(kAlways, [](const std::string &o) { return Count(o, "planned recording ") == 2; }),
+      0)
+      << err();
+  set_wait([](std::chrono::milliseconds) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return true;
+  });
+  // No repos.txt: without GitHub, the repository isn't known.
+  ASSERT_EQ(Run({"plan", "--recording", "1"}), 0) << err();
+  EXPECT_FALSE(out().contains("repo: me/budget")) << out();
+  const auto github = std::make_shared<MockGitHubApi>();
+  set_http(github);
+  set_github_token("tok");
+  ASSERT_EQ(Run({"plan", "--recording", "1"}), 0) << err();
+  EXPECT_TRUE(out().contains("  repo: me/budget\n")) << out();
+  ASSERT_FALSE(github->urls.empty());
+  EXPECT_EQ(github->urls[0], "http://github.mock/user/repos?per_page=100&sort=pushed");
+  // GitHub's own address when there's no test server.
+  set_github_base_url({});
+  ASSERT_EQ(Run({"plan", "--recording", "1"}), 0) << err();
+  EXPECT_TRUE(github->urls.back().starts_with("https://api.github.com/")) << github->urls.back();
+  // Unreachable: said once the job's done, and repos.txt still counts.
+  github->up = false;
+  ASSERT_EQ(Run({"plan", "--recording", "1"}), 0) << err();
+  EXPECT_TRUE(err().contains("GitHub lookups: can't reach GitHub: no connection")) << err();
+  EXPECT_EQ(Run({"plan", "--action", "999", "--change", "x"}), 1);
+  ASSERT_EQ(Run({"db", "items", "--recording", "1"}), 0);
+  const std::string item = out().substr(5, out().find(' ', 5) - 5);  // "item N [..."
+  // A preview uses what was looked up when the item was planned: GitHub
+  // isn't asked again.
+  const std::size_t asked = github->urls.size();
+  ASSERT_EQ(Run({"cloud", "preview", "--item", item}), 0) << err();
+  EXPECT_EQ(github->urls.size(), asked);
+  EXPECT_FALSE(err().contains("GitHub lookups:")) << err();
+}
+
 TEST_F(CliStore, CloudProblems) {
   for (const std::vector<std::string> &bad :
        std::vector<std::vector<std::string>>{{"cloud"},
@@ -1163,13 +1242,18 @@ TEST_F(CliStore, CloudProblems) {
 }
 
 TEST_F(CliStore, PlanProblems) {
-  for (const std::vector<std::string> &bad :
-       std::vector<std::vector<std::string>>{{"plan"},
-                                             {"plan", "--recording"},
-                                             {"plan", "--recording", "1x"},
-                                             {"plan", "--recording", "x"},
-                                             {"plan", "--bogus", "1"},
-                                             {"plan", "--recording", "1", "--recording", "2"}}) {
+  for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{
+           {"plan"},
+           {"plan", "--recording"},
+           {"plan", "--recording", "1x"},
+           {"plan", "--recording", "x"},
+           {"plan", "--bogus", "1"},
+           {"plan", "--recording", "1", "--recording", "2"},
+           {"plan", "--action", "1"},
+           {"plan", "--action", "1", "--change", ""},
+           {"plan", "--action", "x", "--change", "y"},
+           {"plan", "--recording", "1", "--change", "y"},
+           {"plan", "--recording", "1", "--action", "1", "--change", "y"}}) {
     EXPECT_EQ(Run(bad), 2) << bad.size();
   }
 #if !defined(MICNOTE_HAVE_LLM)

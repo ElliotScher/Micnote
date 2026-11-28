@@ -492,7 +492,8 @@ DbResult<bool> SavePlan(Db &db, std::int64_t recording, const std::vector<Planne
   MN_TRY(del.Bind(1, recording).Run());
   for (const PlannedItem &p : plan) {
     MN_TRY_ASSIGN(s, db.Prepare("INSERT INTO items (recording_id, kind, text, said, start_ms, "
-                                "end_ms, intent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
+                                "end_ms, intent, context_json, created_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     MN_TRY(s.Bind(1, recording)
                .Bind(2, std::string_view(p.kind))
                .Bind(3, std::string_view(p.text))
@@ -500,7 +501,8 @@ DbResult<bool> SavePlan(Db &db, std::int64_t recording, const std::vector<Planne
                .Bind(5, p.start_ms)
                .Bind(6, p.end_ms)
                .Bind(7, std::string_view(p.intent))
-               .Bind(8, now)
+               .Bind(8, std::string_view(p.context_json))
+               .Bind(9, now)
                .Run());
     if (!p.connector.empty()) {
       MN_TRY(InsertDraft(db, db.LastInsertRowid(), p, now));
@@ -514,7 +516,7 @@ DbResult<bool> SavePlan(Db &db, std::int64_t recording, const std::vector<Planne
 namespace {
 
 constexpr std::string_view kItemCols =
-    "SELECT id, recording_id, kind, text, said, start_ms, end_ms, intent FROM items ";
+    "SELECT id, recording_id, kind, text, said, start_ms, end_ms, intent, context_json FROM items ";
 
 StoredItem ReadItem(Stmt &s) {
   // GCOVR_EXCL_BR_START: as for ReadDevice.
@@ -525,7 +527,8 @@ StoredItem ReadItem(Stmt &s) {
                     .said = s.Text(4),
                     .start_ms = s.Int(5),
                     .end_ms = s.Int(6),
-                    .intent = s.Text(7)};
+                    .intent = s.Text(7),
+                    .context_json = s.Text(8)};
   // GCOVR_EXCL_BR_STOP
 }
 

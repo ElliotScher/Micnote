@@ -7,6 +7,7 @@
 
 #include "jobs/plan_job.hpp"
 #include "planner/action_validator.hpp"
+#include "planner/diff.hpp"
 #include "store/repos.hpp"
 
 namespace micnote::jobs {
@@ -59,11 +60,11 @@ std::expected<PreparedCloud, PrepareError> PrepareCloud(store::Db &db, std::int6
     return Refused(PrepareError::Kind::kNotFound, "no item " + std::to_string(item_id));
   }
   const store::StoredItem &s = **stored;
+  auto registry = deps.registry->Snapshot();
   const std::size_t dot = s.intent.find('.');
   const planner::ActionType *action =
-      dot == std::string::npos
-          ? nullptr
-          : deps.registry->Find(s.intent.substr(0, dot), s.intent.substr(dot + 1));
+      dot == std::string::npos ? nullptr
+                               : registry->Find(s.intent.substr(0, dot), s.intent.substr(dot + 1));
   if (action == nullptr) {
     return Refused(PrepareError::Kind::kNoAction,
                    "item " + std::to_string(item_id) + " is a note: there's nothing to draft");
@@ -81,7 +82,8 @@ std::expected<PreparedCloud, PrepareError> PrepareCloud(store::Db &db, std::int6
     return Refused(PrepareError::Kind::kStore, rec.error().message);
   }
 
-  PreparedCloud p{.item = planner::Item{.kind = s.kind,
+  PreparedCloud p{.registry = std::move(registry),
+                  .item = planner::Item{.kind = s.kind,
                                         .text = s.text,
                                         .said = s.said,
                                         .start_ms = s.start_ms,
@@ -90,7 +92,12 @@ std::expected<PreparedCloud, PrepareError> PrepareCloud(store::Db &db, std::int6
                   .context = json::object(),
                   .request = {},
                   .model = {}};
-  p.context = deps.fetch ? deps.fetch(p.item) : json::object();
+  // What was looked up when it was planned: the same facts every time, so
+  // the preview's hash holds, and nobody is asked twice.
+  p.context = json::parse(s.context_json, nullptr, false);
+  if (!p.context.is_object()) {
+    p.context = json::object();
+  }
   // As the plan job: the dates the memo meant, where it was recorded. (An
   // item outlives nothing but its recording, which cascades it away.)
   const std::int64_t recorded =
@@ -168,7 +175,10 @@ JobResult RunCloudDraft(JobContext &ctx, const CloudDeps &deps) {
     audit["fell_back"] = result->reply.fell_back;
     audit["input_tokens"] = result->reply.input_tokens;
     audit["output_tokens"] = result->reply.output_tokens;
-    if (!planner::Validate(*deps.registry, result->draft, planner::Stage::kDraft).empty()) {
+    const auto lines = planner::PrLines(p.context);
+    if (!planner::Validate(*p.registry, result->draft, planner::Stage::kDraft,
+                           lines ? &*lines : nullptr)
+             .empty()) {
       audit["outcome"] = "invalid";
       outcome = Fail(Kind::kFatal, "Claude's draft doesn't fit the action");
     }

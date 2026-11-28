@@ -248,4 +248,23 @@ std::vector<const ActionType *> SchemaRegistry::All() const {
 }  // GCOVR_EXCL_LINE: gcc's exception cleanup of `out`
 // GCOVR_EXCL_BR_STOP
 
+LiveRegistry::LiveRegistry(SchemaRegistry initial)
+    : current_(std::make_shared<const SchemaRegistry>(std::move(initial))) {}
+
+std::shared_ptr<const SchemaRegistry> LiveRegistry::Snapshot() const {
+  const std::scoped_lock lock(mu_);
+  return current_;
+}
+
+std::expected<void, std::string> LiveRegistry::Add(std::string_view definition_json) {
+  // One writer at a time; readers keep the old copy until they're done.
+  const std::scoped_lock lock(mu_);
+  auto next = std::make_shared<SchemaRegistry>(*current_);
+  if (auto added = next->Add(definition_json); !added) {
+    return added;
+  }
+  current_ = std::move(next);
+  return {};
+}
+
 }  // namespace micnote::planner

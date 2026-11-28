@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 
+#include "api/lookups.hpp"
 #include "jobs/cloud_job.hpp"
 #include "jobs/plan_job.hpp"
 #include "jobs/queue.hpp"
@@ -47,7 +48,10 @@ struct ContextOptions {
   // transcribed recordings stay `transcribed`.
   jobs::LlmFactory llm;
   // The planner's read-only lookups and where the user is (plan_job.hpp).
+  // Without fetch, the lookups are the ones the app answers (lookups.hpp),
+  // each waited for up to lookup_timeout.
   std::function<nlohmann::json(const planner::Item &)> fetch;
+  std::chrono::milliseconds lookup_timeout = std::chrono::seconds(10);
   std::function<int(std::int64_t unix_ms)> utc_offset;
   // Unix ms; the system clock when empty.
   std::function<std::int64_t()> now;
@@ -96,7 +100,8 @@ class Context {
     std::string error_json;  // set when status != MN_OK
   };
   // Queues a job: "sync.run@1" {usb}, "transcribe.run@1" or
-  // "planner.plan@1" {recording}, "planner.cloud_draft@1" {item, preview_hash}.
+  // "planner.plan@1" {recording}, "planner.redraft@1" {action, instruction},
+  // "planner.cloud_draft@1" {item, preview_hash}.
   Submitted Submit(std::string_view method, std::string_view params_json);
   // MN_OK, or MN_E_NOT_FOUND if the job isn't queued or running.
   mn_status Cancel(std::uint64_t job);
@@ -108,6 +113,8 @@ class Context {
   [[nodiscard]] const models::Registry &registry() const { return registry_; }
   [[nodiscard]] const models::Device &device() const { return device_; }
   [[nodiscard]] const jobs::CloudDeps &cloud_deps() const { return cloud_deps_; }
+  [[nodiscard]] HostLookups &lookups() { return *lookups_; }
+  [[nodiscard]] planner::LiveRegistry &schemas() { return schemas_; }
   void Emit(const std::string &event_json) const;
 
  private:
@@ -129,9 +136,12 @@ class Context {
   ContextOptions options_;
   jobs::SyncDeps sync_deps_;
   jobs::TranscribeDeps transcribe_deps_;
-  planner::SchemaRegistry schemas_;
+  // The built-in definitions always load (planner_schema_test.cpp).
+  planner::LiveRegistry schemas_{
+      planner::SchemaRegistry::Builtin().value_or(planner::SchemaRegistry())};
   jobs::PlanDeps plan_deps_;
   jobs::CloudDeps cloud_deps_;
+  std::unique_ptr<HostLookups> lookups_;
   // Last: it stops (joining its workers) before the store goes away.
   std::unique_ptr<jobs::JobQueue> queue_;
 };

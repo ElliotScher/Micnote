@@ -174,8 +174,10 @@ add_library(micnote_impl STATIC
   src/planner/grammar.cpp
   src/planner/planner.cpp
   src/planner/redact.cpp
+  src/planner/diff.cpp
   src/planner/cloud.cpp
   src/jobs/cloud_job.cpp
+  src/api/lookups.cpp
   src/planner/llm/claude_backend.cpp
   src/http/http.cpp
   $<$<BOOL:${WIN32}>:src/crypto/threading_win32.cpp>

@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -77,6 +78,41 @@ TEST(Schemas, VersionsReplaceButNeverGoBack) {
   EXPECT_NE(reg.Find("other", "act"), nullptr);
   EXPECT_FALSE(reg.Add(Definition("c", 1).dump()));
   EXPECT_NE(reg.Find("c", "act2"), nullptr) << "a refused definition changes nothing";
+}
+
+// Jobs read a snapshot while the app registers connectors.
+TEST(Schemas, LiveSnapshotsDontChange) {
+  micnote::planner::LiveRegistry live(Builtin());
+  const auto before = live.Snapshot();
+  const micnote::planner::ActionType *email = before->Find("email", "send_email");
+  ASSERT_NE(email, nullptr);
+  ASSERT_TRUE(live.Add(Definition("c").dump()));
+  EXPECT_EQ(before->Find("c", "act"), nullptr) << "the old snapshot is as it was";
+  EXPECT_EQ(email->type, "send_email") << "and still there";
+  EXPECT_NE(live.Snapshot()->Find("c", "act"), nullptr);
+  // A refused definition changes nothing.
+  const auto now = live.Snapshot();
+  EXPECT_FALSE(live.Add("{"));
+  EXPECT_EQ(live.Snapshot(), now);
+  // Readers and writers at once.
+  std::vector<std::thread> threads;
+  threads.reserve(4);
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&live, t] {
+      for (int i = 0; i < 50; ++i) {
+        if (t % 2 == 0) {
+          EXPECT_TRUE(live.Add(Definition("c" + std::to_string(t), i + 1).dump()));
+        } else {
+          const auto snap = live.Snapshot();
+          EXPECT_NE(snap->Find("email", "send_email"), nullptr);
+        }
+      }
+    });
+  }
+  for (auto &th : threads) {
+    th.join();
+  }
+  EXPECT_EQ(live.Snapshot()->Find("c0", "act")->version, 50);
 }
 
 TEST(Schemas, BadDefinitionsAreRefused) {

@@ -20,7 +20,8 @@ using LlmFactory = std::function<std::expected<std::shared_ptr<planner::Llm>, pl
 
 struct PlanDeps {
   LlmFactory llm;
-  const planner::SchemaRegistry *registry = nullptr;
+  // Each job runs on a snapshot of it.
+  const planner::LiveRegistry *registry = nullptr;
   // The read-only lookups (§4.7): what's known that could help with an item,
   // as {"contacts": [...], "repos": [...], ...}. Empty: nothing is known.
   std::function<nlohmann::json(const planner::Item &)> fetch;
@@ -29,6 +30,15 @@ struct PlanDeps {
 };
 
 JobResult RunPlan(JobContext &ctx, const PlanDeps &deps);
+
+// The redraft job ("planner.redraft@1", ref_id = the action, params
+// {"instruction"}): the local model redoes one draft as the user asks ("make
+// it shorter"), seeing the current revision and what the item's lookups
+// returned when it was planned, and its draft becomes the next
+// revision (author planner_local). Only a draft that hasn't been confirmed
+// or discarded can be redone. Emits action.drafted.
+inline constexpr std::size_t kMaxInstruction = 2000;  // characters
+JobResult RunRedraft(JobContext &ctx, const PlanDeps &deps);
 
 // What "today" was at a time (unix ms), where the user was then: the
 // planner's dates are worked out from it.

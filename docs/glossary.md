@@ -138,6 +138,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **DFU (Device Firmware Update):** installing new firmware on a device. *In Micnote:* done over Bluetooth or USB through MCUmgr (see *MCUboot*).
 
+**Diff:** the list of lines a change adds and removes, file by file. *In Micnote:* a review's comments must point at lines the pull request's diff actually has.
+
 **DK (Development Kit):** a manufacturer's board for trying a chip, with extra buttons, LEDs and a built-in debugger. *In Micnote:* the Nordic nRF5340-DK.
 
 **Doctor script:** a script that checks every tool a developer needs is installed at the right version, and says how to fix what isn't. *In Micnote:* `scripts/doctor.sh` and `scripts/doctor.ps1`.

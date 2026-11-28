@@ -29,6 +29,8 @@ add_executable(micnote_tests
   planner_grammar_test.cpp
   planner_test.cpp
   redact_test.cpp
+  diff_test.cpp
+  lookups_test.cpp
   cloud_test.cpp
   client_test.cpp
   usb_serial_test.cpp)
@@ -43,7 +45,7 @@ target_compile_definitions(micnote_tests
 # never needs to execute a test binary (cross builds, missing runtime DLLs).
 # The CLI's commands, when the CLI is built.
 if(TARGET micnote_cli_lib)
-  target_sources(micnote_tests PRIVATE cli_test.cpp)
+  target_sources(micnote_tests PRIVATE cli_test.cpp github_test.cpp)
   target_link_libraries(micnote_tests PRIVATE micnote_cli_lib)
 endif()
 # The real OS keychain, with micnote-cli's backend for it.

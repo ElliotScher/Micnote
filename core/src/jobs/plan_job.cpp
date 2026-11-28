@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "planner/action_validator.hpp"
+#include "planner/diff.hpp"
 #include "store/repos.hpp"
 
 namespace micnote::jobs {
@@ -71,6 +72,7 @@ JobResult RunPlan(JobContext &ctx, const PlanDeps &deps) {
   if (!llm) {
     return Fail(Kind::kRetryable, "no language model");
   }
+  const auto registry = deps.registry->Snapshot();
 
   const std::int64_t recorded = rec->start_unix_ms_fixed.value_or(rec->start_unix_ms);
   const planner::PlannerOptions options =
@@ -84,7 +86,7 @@ JobResult RunPlan(JobContext &ctx, const PlanDeps &deps) {
     markers.push_back(m.offset_ms);
   }
   const auto keep_going = [&] { return !ctx.Cancelled(); };
-  const auto items = planner::Segment(**llm, *deps.registry, lines, markers, options, keep_going);
+  const auto items = planner::Segment(**llm, *registry, lines, markers, options, keep_going);
   if (!items) {
     return items.error() == planner::LlmError::kCancelled
                ? Fail(Kind::kStopped, "stopped")
@@ -102,17 +104,22 @@ JobResult RunPlan(JobContext &ctx, const PlanDeps &deps) {
                          .connector = {},
                          .action_type = {},
                          .draft_json = {},
-                         .intent = {}};
+                         .intent = {},
+                         .context_json = "{}"};
     if (item.intent != nullptr) {
       p.intent = item.intent->connector + "." + item.intent->type;
       const json context = deps.fetch ? deps.fetch(item) : json::object();
+      p.context_json = context.dump(-1, ' ', false, json::error_handler_t::replace);
       const auto draft = planner::Draft(**llm, item, context, options, {}, keep_going);
       if (!draft && draft.error() == planner::LlmError::kCancelled) {
         return Fail(Kind::kStopped, "stopped");
       }
       // A draft that failed, or that the validator refuses, leaves the item
       // as a note: better no draft than a wrong one.
-      if (draft && planner::Validate(*deps.registry, *draft, planner::Stage::kDraft).empty()) {
+      const auto diff = planner::PrLines(context);
+      if (draft &&
+          planner::Validate(*registry, *draft, planner::Stage::kDraft, diff ? &*diff : nullptr)
+              .empty()) {
         p.connector = item.intent->connector;
         p.action_type = item.intent->type;
         p.draft_json = draft->dump(-1, ' ', false, json::error_handler_t::replace);
@@ -138,6 +145,106 @@ JobResult RunPlan(JobContext &ctx, const PlanDeps &deps) {
     return Fail(Kind::kFatal, "this recording's actions have already been worked on");
   }
   ctx.Emit(json{{"type", "items.ready"}, {"recording", id}}.dump());
+  return {};
+}
+JobResult RunRedraft(JobContext &ctx, const PlanDeps &deps) {
+  const std::optional<std::int64_t> ref = ctx.job().ref_id;
+  const json params = json::parse(ctx.job().params_json, nullptr, false);
+  const auto it = params.is_object() ? params.find("instruction") : params.end();
+  if (!ref || !params.is_object() || it == params.end() || !it->is_string() ||
+      it->get<std::string>().empty() || it->get<std::string>().size() > kMaxInstruction) {
+    return Fail(Kind::kFatal, "planner.redraft needs an action and an instruction");
+  }
+  const std::string instruction = it->get<std::string>();
+  store::DbResult<void> db_ok;
+  std::optional<store::StoredAction> action;
+  std::optional<store::StoredItem> item;
+  std::optional<store::StoredRecording> rec;
+  ctx.WithDb([&](store::Db &db) {
+    auto a = store::GetAction(db, *ref);
+    if (!a || !*a) {
+      db_ok = a ? store::DbResult<void>() : std::unexpected(a.error());
+      return;
+    }
+    auto i = store::GetItem(db, (*a)->item);
+    auto r = store::GetRecording(db, (*a)->recording);
+    if (!i || !r) {
+      db_ok = std::unexpected(i ? r.error() : i.error());
+      return;
+    }
+    action = std::move(*a);
+    item = std::move(*i);
+    rec = std::move(*r);
+  });
+  if (!db_ok) {
+    return Fail(Kind::kRetryable, "store: " + db_ok.error().message);
+  }
+  if (!action || !item) {
+    return Fail(Kind::kFatal, "no action " + std::to_string(*ref));
+  }
+  if (action->state != "draft") {
+    return Fail(Kind::kFatal, "action " + std::to_string(*ref) + " is " + action->state +
+                                  ": only a draft can be redone");
+  }
+  const auto registry = deps.registry->Snapshot();
+  const planner::ActionType *type = registry->Find(action->connector, action->type);
+  if (type == nullptr) {
+    return Fail(Kind::kFatal, "no action type " + action->connector + "." + action->type);
+  }
+  auto llm = deps.llm();
+  if (!llm) {
+    return Fail(Kind::kRetryable, "no language model");
+  }
+  const planner::Item target = {.kind = item->kind,
+                                .text = item->text,
+                                .said = item->said,
+                                .start_ms = item->start_ms,
+                                .end_ms = item->end_ms,
+                                .intent = type};
+  const std::int64_t recorded = rec ? rec->start_unix_ms_fixed.value_or(rec->start_unix_ms) : 0;
+  const planner::PlannerOptions options =
+      PlanOptionsAt(deps.utc_offset, recorded != 0 ? recorded : ctx.Now());
+  // What was looked up when it was planned.
+  json context = json::parse(item->context_json, nullptr, false);
+  if (!context.is_object()) {
+    context = json::object();
+  }
+  const json current = json::parse(action->payload_json, nullptr, false);
+  const auto keep_going = [&] { return !ctx.Cancelled(); };
+  const auto draft =
+      planner::Draft(**llm, target, context, options, instruction, keep_going, current);
+  if (!draft) {
+    return draft.error() == planner::LlmError::kCancelled
+               ? Fail(Kind::kStopped, "stopped")
+               : Fail(Kind::kFatal, "the language model couldn't redo the draft");
+  }
+  const auto lines = planner::PrLines(context);
+  if (!planner::Validate(*registry, *draft, planner::Stage::kDraft, lines ? &*lines : nullptr)
+           .empty()) {
+    return Fail(Kind::kFatal, "the new draft doesn't fit the action; the old one is kept");
+  }
+  std::optional<std::int64_t> saved;
+  ctx.WithDb([&](store::Db &db) {
+    auto a = store::AddDraftRevision(db, item->id, action->connector, action->type, "planner_local",
+                                     draft->dump(-1, ' ', false, json::error_handler_t::replace),
+                                     ctx.Now());
+    if (!a) {
+      db_ok = std::unexpected(a.error());
+      return;
+    }
+    saved = *a;
+  });
+  if (!db_ok) {
+    return Fail(Kind::kRetryable, "store: " + db_ok.error().message);
+  }
+  if (!saved) {
+    return Fail(Kind::kFatal, "action " + std::to_string(*ref) + " was confirmed meanwhile");
+  }
+  ctx.Emit(json{{"type", "action.drafted"},
+                {"action", *saved},
+                {"item", item->id},
+                {"author", "planner_local"}}
+               .dump());
   return {};
 }
 // GCOVR_EXCL_BR_STOP

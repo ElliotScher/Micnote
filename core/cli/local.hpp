@@ -22,6 +22,7 @@
 
 #include "api/context.hpp"
 #include "commands.hpp"
+#include "github.hpp"
 
 namespace micnote::cli {
 
@@ -38,7 +39,9 @@ inline constexpr std::string_view kCloudUsage =
     "       micnote-cli cloud  draft   --item ID --hash HASH [--data DIR]\n";
 
 inline constexpr std::string_view kPlanUsage =
-    "       micnote-cli plan   --recording ID [--llm MODEL.gguf] [--data DIR]\n";
+    "       micnote-cli plan   --recording ID [--llm MODEL.gguf] [--data DIR]\n"
+    "       micnote-cli plan   --action ID --change \"make it shorter\" [--llm MODEL.gguf] "
+    "[--data DIR]\n";
 
 #if defined(MICNOTE_HAVE_ASR)
 inline constexpr std::string_view kRunUsage =
@@ -95,10 +98,19 @@ int LocalUtcOffset(std::int64_t unix_ms);
 // a failure and returns its exit code.
 std::expected<jobs::LlmFactory, int> CliLlm(const std::string *model, const Env &env);
 
-// This machine's lookups and time zone, for a context that plans or drafts.
-void SetLookups(api::ContextOptions &options, const Env &env);
+// How the CLI reaches the network: env.http, else (in builds with HTTPS)
+// libcurl; null if neither.
+std::shared_ptr<http::Client> CliHttp(const Env &env);
+
+// This machine's lookups and time zone, for a context that plans or drafts:
+// contacts.csv and repos.txt, and GitHub with env.github_token (null
+// without one, or without a way to reach it).
+std::shared_ptr<GitHub> SetLookups(api::ContextOptions &options, const Env &env);
 // Lets a context plan, with those.
-void SetPlanner(api::ContextOptions &options, jobs::LlmFactory llm, const Env &env);
+std::shared_ptr<GitHub> SetPlanner(api::ContextOptions &options, jobs::LlmFactory llm,
+                                   const Env &env);
+// Says what went wrong with GitHub since the last time, if anything.
+void ReportLookups(GitHub *github, const Env &env);
 
 // "mm:ss.mmm".
 std::string Clock(std::int64_t ms);

@@ -110,6 +110,33 @@ class ContextTest : public ::testing::Test {
   std::vector<std::string> events_;
 };
 
+TEST_F(ContextTest, RegisteringAConnector) {
+  const json def = json::parse(R"({"connector":"notes","version":1,"actions":[{"type":"save_note",
+      "description":"Save a note.","risk":"low","context_fetchers":[],
+      "params_schema":{"type":"object","additionalProperties":false,"required":["text"],
+      "properties":{"text":{"type":"string"}}}}]})");
+  const auto r = Call("planner.register_connector@1", json{{"definition", def}}.dump());
+  ASSERT_EQ(r.status, MN_OK) << r.body;
+  EXPECT_EQ(r.body, json::parse(R"({"connector":"notes","version":1,"actions":["save_note"]})"));
+  // A newer version replaces it.
+  json v2 = def;
+  v2["version"] = 2;
+  EXPECT_EQ(Call("planner.register_connector@1", json{{"definition", v2}}.dump()).body["version"],
+            2);
+  for (const std::string bad :
+       {"{}", R"({"definition":"x"})", R"({"definition":{}})",
+        R"({"definition":{"connector":"notes","version":0,"actions":[]}})"}) {
+    const auto b = Call("planner.register_connector@1", bad);
+    EXPECT_EQ(b.status, MN_E_INVALID) << bad;
+  }
+  // Built-in connectors can be updated too, but not to an older version.
+  json older = def;
+  older["connector"] = "email";
+  older["version"] = 0;
+  EXPECT_EQ(Call("planner.register_connector@1", json{{"definition", older}}.dump()).status,
+            MN_E_INVALID);
+}
+
 TEST_F(ContextTest, EmptyStore) {
   EXPECT_EQ(Call("recordings.list@1").body, json::parse(R"({"recordings":[]})"));
   EXPECT_EQ(Call("devices.list@1").body, json::parse(R"({"devices":[]})"));
@@ -449,8 +476,8 @@ TEST_F(ModelsContext, ListsTheBuiltInModelsWithTheDefaults) {
   EXPECT_EQ(l["models_dir"], (dir() / "models").string());
   EXPECT_EQ(l["chosen"]["asr"], "whisper-large-v3-turbo-q5_0");
   EXPECT_EQ(l["chosen"]["vad"], "silero-v6.2.0");
-  EXPECT_EQ(l["chosen"]["llm"], nullptr);
-  ASSERT_EQ(l["models"].size(), 4U);
+  EXPECT_EQ(l["chosen"]["llm"], "qwen3.5-9b-q4_k_m");
+  ASSERT_EQ(l["models"].size(), 7U);
   const json &turbo = ById(l, "whisper-large-v3-turbo-q5_0");
   EXPECT_EQ(turbo["kind"], "asr");
   EXPECT_EQ(turbo["file"], "ggml-large-v3-turbo-q5_0.bin");

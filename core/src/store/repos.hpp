@@ -151,6 +151,8 @@ struct PlannedItem {
   // "connector.type" the planner chose, even if its draft failed; empty for
   // a note.
   std::string intent;
+  // What the lookups returned for it ({} for a note).
+  std::string context_json = "{}";
 };
 
 struct StoredItem {
@@ -161,7 +163,8 @@ struct StoredItem {
   std::string said;
   std::int64_t start_ms = 0;
   std::int64_t end_ms = 0;
-  std::string intent;  // as PlannedItem's
+  std::string intent;        // as PlannedItem's
+  std::string context_json;  // as PlannedItem's
 };
 
 struct StoredAction {

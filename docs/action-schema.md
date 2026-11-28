@@ -27,7 +27,7 @@ A connector's definition is one JSON object:
 
 ## 2. Schema rules
 
-`params_schema` is a small part of JSON Schema that works for llama.cpp's grammars and for Claude's structured outputs. Anything else is refused when the connector registers:
+`params_schema` is a small part of JSON Schema that works for llama.cpp's grammars and for Claude's structured outputs. (The app registers its connectors with `planner.register_connector@1 {definition}`; a newer version replaces an older one, never the other way round.) Anything else is refused when the connector registers:
 
 | Type | Also allowed |
 |---|---|

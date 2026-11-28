@@ -17,9 +17,6 @@
 #include "keys.hpp"
 #include "local.hpp"
 #include <nlohmann/json.hpp>
-#if defined(MICNOTE_HAVE_HTTPS)
-#include "http/https_client.hpp"
-#endif
 
 namespace micnote::cli {
 
@@ -100,13 +97,8 @@ int Cloud(std::span<const std::string_view> args, const Env &env) {
   api::ContextOptions options;
   options.open = env.open;
   // The preview and the draft must see the same lookups, or the hashes differ.
-  SetLookups(options, env);
-  options.http = env.http;
-#if defined(MICNOTE_HAVE_HTTPS)
-  if (!options.http) {
-    options.http = std::make_shared<http::CurlClient>();  // GCOVR_EXCL_LINE: not in tests
-  }
-#endif
+  const auto github = SetLookups(options, env);
+  options.http = CliHttp(env);
   options.claude_base_url = env.claude_base_url;
   options.claude_wait = env.wait;
   options.run_jobs = draft;
@@ -122,6 +114,7 @@ int Cloud(std::span<const std::string_view> args, const Env &env) {
   const auto preview = (*ctx)->Call("planner.cloud_preview@1",
                                     json{{"item", item}}.dump());  // GCOVR_EXCL_BR_LINE: json
   const json p = json::parse(preview.json);
+  ReportLookups(github.get(), env);
   if (preview.status != MN_OK) {
     *env.err << std::format("micnote-cli: {}\n", p["error"]["message"].get<std::string>());
     return kFailed;
@@ -150,7 +143,10 @@ int Cloud(std::span<const std::string_view> args, const Env &env) {
   }
   const json params = {{"item", item},
                        {"preview_hash", opts["--hash"]}};  // GCOVR_EXCL_BR_LINE: json
-  if (!RunJob(**ctx, inbox, "planner.cloud_draft@1", params, "drafting with Claude", env)) {
+  const bool done =
+      RunJob(**ctx, inbox, "planner.cloud_draft@1", params, "drafting with Claude", env);
+  ReportLookups(github.get(), env);
+  if (!done) {
     return kFailed;
   }
   // Held: a loop over a temporary's member dangles before C++23 (gcc 14).

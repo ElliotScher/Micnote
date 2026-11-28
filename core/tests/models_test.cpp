@@ -45,7 +45,7 @@ TEST(Models, BuiltinManifestParses) {
   const auto reg = Registry::Builtin();
   ASSERT_TRUE(reg) << reg.error().message;
   EXPECT_EQ(reg->version(), 1);
-  ASSERT_EQ(reg->models().size(), 4U);
+  ASSERT_EQ(reg->models().size(), 7U);
   const auto *turbo = reg->Find("whisper-large-v3-turbo-q5_0");
   ASSERT_NE(turbo, nullptr);
   EXPECT_EQ(turbo->file, "ggml-large-v3-turbo-q5_0.bin");
@@ -79,9 +79,19 @@ TEST(Models, BuiltinDefaultsPerDevice) {
   for (const auto cls : {DeviceClass::kMobileSmall, DeviceClass::kMobile, DeviceClass::kDesktop}) {
     EXPECT_EQ(Id(reg.Default(Kind::kVad, Device{.cls = cls, .ram_mb = 4096, .gpu = false})),
               "silero-v6.2.0");
-    EXPECT_EQ(reg.Default(Kind::kLlm, Device{.cls = cls, .ram_mb = 65536, .gpu = false}), nullptr)
-        << "no LLM until stage 3";
   }
+  // The planner's model, from the stage 3 measurements (docs/measurements/stage3.md).
+  const auto llm = [&](DeviceClass cls, std::uint64_t ram, bool gpu = true) {
+    return Id(reg.Default(Kind::kLlm, Device{.cls = cls, .ram_mb = ram, .gpu = gpu}));
+  };
+  EXPECT_EQ(llm(DeviceClass::kDesktop, 32768), "qwen3.5-9b-q4_k_m");
+  EXPECT_EQ(llm(DeviceClass::kDesktop, 32768, false), "qwen3.5-4b-q4_k_m") << "no GPU: the faster";
+  EXPECT_EQ(llm(DeviceClass::kDesktop, 8192), "qwen3.5-4b-q4_k_m");
+  EXPECT_EQ(llm(DeviceClass::kDesktop, 4096), "(none)") << "too little RAM";
+  EXPECT_EQ(llm(DeviceClass::kMobile, 7680), "qwen3.5-4b-q4_k_m");
+  EXPECT_EQ(llm(DeviceClass::kMobile, 5800), "(none)") << "nothing small enough is good enough";
+  EXPECT_EQ(llm(DeviceClass::kMobileSmall, 3072), "(none)");
+  EXPECT_NE(reg.Find("qwen3.5-2b-q4_k_m"), nullptr) << "though it can be chosen";
 }
 
 TEST(Models, DeviceClasses) {

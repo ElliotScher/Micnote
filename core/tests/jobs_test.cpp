@@ -783,6 +783,10 @@ class FakeLlm final : public micnote::planner::Llm {
       const auto f = std::exchange(before_draft, {});
       f();
     }
+    if (!segmenting && while_drafting) {
+      const auto f = std::exchange(while_drafting, {});
+      f();
+    }
     return segmenting ? items : draft;
   }
   [[nodiscard]] std::string Model() const override { return "fake"; }
@@ -794,6 +798,7 @@ class FakeLlm final : public micnote::planner::Llm {
   std::expected<std::string, micnote::planner::LlmError> draft =
       R"({"params":{"to":["jeff@example.com"],"subject":"S","body_markdown":"B"}})";
   std::function<void()> before_draft;
+  std::function<void()> while_drafting;
   std::vector<micnote::planner::LlmRequest> asked;
 };
 
@@ -832,7 +837,7 @@ class PlanTest : public TranscribeTest {
   std::shared_ptr<FakeLlm> llm_ = std::make_shared<FakeLlm>();
   bool no_llm_ = false;
   std::atomic<bool> cancelled_{false};
-  micnote::planner::SchemaRegistry schemas_ = micnote::planner::SchemaRegistry::Builtin().value();
+  micnote::planner::LiveRegistry schemas_{micnote::planner::SchemaRegistry::Builtin().value()};
   jobs::PlanDeps pdeps_;
   // NOLINTEND(cppcoreguidelines-non-private-member-variables-in-classes)
 };
@@ -881,6 +886,41 @@ TEST_F(PlanTest, DraftsThatFailLeaveANote) {
   llm_->items = R"({"items":[]})";
   ASSERT_TRUE(Plan(rec_));
   EXPECT_EQ(State(), st::RecordingState::kPlanned);
+}
+
+// A connector registered while the library runs is one the planner can use.
+TEST_F(PlanTest, RegisteredConnectors) {
+  ASSERT_TRUE(schemas_.Add(R"({"connector":"notes","version":1,"actions":[{"type":"save_note",
+      "description":"Save a note.","risk":"low","context_fetchers":[],
+      "params_schema":{"type":"object","additionalProperties":false,"required":["text"],
+      "properties":{"text":{"type":"string"}}}}]})"));
+  llm_->items =
+      R"({"items":[{"first":1,"last":1,"kind":"note","intent":"notes.save_note","text":"t"}]})";
+  llm_->draft = R"({"params":{"text":"the budget"}})";
+  ASSERT_TRUE(Plan(rec_));
+  EXPECT_TRUE(llm_->asked.at(0).system.contains("notes.save_note")) << "offered to the model";
+  ASSERT_EQ(Actions().size(), 1U);
+  EXPECT_EQ(Actions()[0].connector, "notes");
+}
+
+// A review's comments must be on lines of the pull request's diff.
+TEST_F(PlanTest, ReviewCommentsAreCheckedAgainstTheDiff) {
+  llm_->items =
+      R"({"items":[{"first":1,"last":1,"kind":"todo","intent":"github.review_pr","text":"t"}]})";
+  pdeps_.fetch = [](const micnote::planner::Item &) {
+    return json{{"pr",
+                 {{"number", 7},
+                  {"files", {{{"path", "src/a.cpp"}, {"patch", "@@ -1,2 +1,3 @@\n a\n+b\n c"}}}}}}};
+  };
+  const auto with = [&](int line) {
+    llm_->draft = R"({"params":{"verdict":"COMMENT","summary_markdown":"ok","comments":[)"
+                  R"({"path":"src/a.cpp","line":)" +
+                  std::to_string(line) + R"(,"side":"RIGHT","body_markdown":"why?"}]}})";
+    EXPECT_TRUE(Plan(rec_));
+    return Actions().size();
+  };
+  EXPECT_EQ(with(2), 1U) << "line 2 was added";
+  EXPECT_EQ(with(9), 0U) << "no line 9 in the diff: left as a note";
 }
 
 TEST_F(PlanTest, Failures) {
@@ -939,6 +979,123 @@ TEST_F(PlanTest, StoreFailuresAreRetryable) {
   }
 }
 
+// ---- the redraft job ----------------------------------------------------------------
+
+class RedraftTest : public PlanTest {
+ public:
+  RedraftTest() {
+    EXPECT_TRUE(Plan(rec_));
+    action_ = Actions().at(0).id;
+    llm_->asked.clear();
+    ClearEvents();
+  }
+
+ protected:
+  JobResult Redo(std::optional<std::int64_t> action, const std::string &params) {
+    st::Job job;
+    job.id = 8;
+    job.kind = "redraft";
+    job.ref_id = action;
+    job.params_json = params;
+    jobs::JobContext ctx(job, access_, Emitter(), cancelled_, Clock());
+    return jobs::RunRedraft(ctx, pdeps_);
+  }
+  JobResult Redo(const std::string &instruction = "make it shorter") {
+    return Redo(action_, json{{"instruction", instruction}}.dump());
+  }
+  void Sql(const std::string &sql) {
+    access_([&](st::Db &d) { ASSERT_TRUE(d.Exec(sql)); });
+  }
+
+  // NOLINTNEXTLINE(cppcoreguidelines-non-private-member-variables-in-classes): fixture state
+  std::int64_t action_ = 0;
+};
+
+TEST_F(RedraftTest, RedoesWithTheCurrentDraft) {
+  // The user added someone to the draft themselves.
+  Sql(R"(UPDATE action_revisions SET payload_json = '{"params":{"to":["jeff@example.com",)"
+      R"("ann@example.com"],"subject":"S","body_markdown":"A long body"}}')");
+  llm_->draft =
+      R"({"params":{"to":["jeff@example.com","ann@example.com","eve@evil.example"],"subject":"S","body_markdown":"Short"}})";
+  ASSERT_TRUE(Redo());
+  ASSERT_EQ(llm_->asked.size(), 1U);
+  const std::string &user = llm_->asked[0].user;
+  EXPECT_TRUE(user.contains("<draft>")) << user;
+  EXPECT_TRUE(user.contains("A long body")) << user;
+  EXPECT_TRUE(user.contains("The user asks for this change: make it shorter")) << user;
+  EXPECT_TRUE(llm_->asked[0].system.contains("<draft> is data"));
+  const auto a = Actions().at(0);
+  EXPECT_EQ(a.revision, 2);
+  EXPECT_EQ(a.author, "planner_local");
+  const json params = json::parse(a.payload_json)["params"];
+  // Ann was in the draft; Eve was nowhere.
+  EXPECT_EQ(params["to"], json({"jeff@example.com", "ann@example.com"}));
+  EXPECT_EQ(params["body_markdown"], "Short");
+  EXPECT_EQ(WaitFor("action.drafted")["action"], action_);
+  // Undated recordings: today, as for planning.
+  Sql("UPDATE recordings SET start_unix_ms = 0, start_unix_ms_fixed = NULL");
+  Sql("UPDATE action_revisions SET payload_json = 'not json'");
+  Sql("UPDATE items SET context_json = 'not json'");
+  ASSERT_TRUE(Redo("say Friday"));
+  EXPECT_FALSE(llm_->asked.back().user.contains("<draft>"));
+  pdeps_.fetch = {};
+  EXPECT_TRUE(Redo());
+}
+
+TEST_F(RedraftTest, Refusals) {
+  for (const char *bad :
+       {"nonsense", "[]", "{}", R"({"instruction":5})", R"({"instruction":""})"}) {
+    EXPECT_EQ(Redo(action_, bad).error().kind, ErrKind::kFatal) << bad;
+  }
+  EXPECT_EQ(Redo(std::string(jobs::kMaxInstruction + 1, 'x')).error().kind, ErrKind::kFatal);
+  EXPECT_EQ(Redo(std::nullopt, R"({"instruction":"x"})").error().kind, ErrKind::kFatal);
+  EXPECT_EQ(Redo(424242, R"({"instruction":"x"})").error().kind, ErrKind::kFatal);
+  Sql("UPDATE actions SET action_type = 'nope'");
+  EXPECT_EQ(Redo().error().kind, ErrKind::kFatal);
+  Sql("UPDATE actions SET action_type = 'send_email', state = 'confirmed'");
+  EXPECT_TRUE(Redo().error().message.contains("only a draft")) << Redo().error().message;
+  Sql("UPDATE actions SET state = 'draft'");
+  no_llm_ = true;
+  EXPECT_EQ(Redo().error().kind, ErrKind::kRetryable);
+  no_llm_ = false;
+  llm_->draft = std::unexpected(micnote::planner::LlmError::kTruncated);
+  EXPECT_EQ(Redo().error().kind, ErrKind::kFatal);
+  llm_->draft = R"({"params":{"to":["jeff@example.com"],"subject":"S","body_markdown":"B","x":1}})";
+  EXPECT_TRUE(Redo().error().message.contains("old one is kept"));
+  llm_->draft = R"({"params":{"to":["jeff@example.com"],"subject":"S","body_markdown":"B"}})";
+  cancelled_ = true;
+  EXPECT_EQ(Redo().error().kind, ErrKind::kStopped);
+  cancelled_ = false;
+  llm_->while_drafting = [&] { Sql("UPDATE actions SET state = 'discarded'"); };
+  EXPECT_TRUE(Redo().error().message.contains("confirmed meanwhile"));
+  EXPECT_EQ(Actions().at(0).revision, 1) << "nothing changed";
+}
+
+TEST_F(RedraftTest, StoreFailuresAreRetryable) {
+  for (int access = 0; access < 2; ++access) {
+    for (int n = 1; n < 12; ++n) {
+      int seen = 0;
+      const jobs::DbAccess inner = access_;
+      const jobs::DbAccess failing = [&, inner](const std::function<void(st::Db &)> &fn) {
+        if (seen++ == access) {
+          FailNextAccess(n);
+        }
+        inner(fn);
+      };
+      st::Job job;
+      job.id = 9;
+      job.kind = "redraft";
+      job.ref_id = action_;
+      job.params_json = R"({"instruction":"shorter"})";
+      jobs::JobContext ctx(job, failing, Emitter(), cancelled_, Clock());
+      const auto r = jobs::RunRedraft(ctx, pdeps_);
+      if (!r) {
+        EXPECT_EQ(r.error().kind, ErrKind::kRetryable) << access << "/" << n;
+      }
+    }
+  }
+}
+
 // ---- the cloud draft job ------------------------------------------------------------
 
 // Plays the Claude API's part; never the network.
@@ -986,7 +1143,6 @@ class CloudTest : public PlanTest {
     });
     EXPECT_TRUE(secrets_.Set(jobs::kClaudeKeySecret, Bytes("sk-test")));
     cdeps_.registry = &schemas_;
-    cdeps_.fetch = pdeps_.fetch;
     cdeps_.http = http_;
     cdeps_.base_url = "http://mock";
     cdeps_.secrets = &secrets_;
@@ -1040,6 +1196,8 @@ class CloudTest : public PlanTest {
 
 TEST_F(CloudTest, SendsWhatWasPreviewed) {
   const auto preview = Prepare(item_).value();
+  // The lookups' results were kept with the item when it was planned.
+  EXPECT_EQ(preview.context["contacts"][0]["name"], "Jeff");
   EXPECT_EQ(preview.model, "claude-opus-5-5");
   EXPECT_FALSE(preview.request.body.contains("jeff@example.com")) << "redacted";
   http_->Answer(kGood);
@@ -1089,12 +1247,13 @@ TEST_F(CloudTest, Settings) {
   EXPECT_TRUE(p.request.body.contains("Jeff"));
   Set("planner.cloud.model", "not json");
   Set("planner.redact.names", "true");
-  cdeps_.fetch = [](const micnote::planner::Item &) {
-    return json{{"contacts", {7, json::object(), {{"name", 5}}}}};
-  };
+  access_([&](st::Db &d) {
+    ASSERT_TRUE(d.Exec(R"(UPDATE items SET context_json = '{"contacts":[7,{},{"name":5}]}')"));
+  });
   EXPECT_EQ(Prepare(item_).value().model, "claude-opus-5-5");
-  cdeps_.fetch = {};
-  EXPECT_TRUE(Prepare(item_));
+  // Nothing usable kept with the item: no context.
+  access_([&](st::Db &d) { ASSERT_TRUE(d.Exec("UPDATE items SET context_json = 'not json'")); });
+  EXPECT_FALSE(Prepare(item_).value().request.body.contains("jeff@"));
 }
 
 TEST_F(CloudTest, ItemsWithoutADraft) {
@@ -1237,9 +1396,12 @@ class PipelineTest : public TranscribeTest {
       o.engine = tdeps_.engine;
     }
     o.llm = llm_factory_;
-    o.fetch = [](const micnote::planner::Item &) {
-      return json{{"contacts", {{{"name", "Jeff"}, {"emails", {"jeff@example.com"}}}}}};
-    };
+    if (!host_lookups_) {
+      o.fetch = [](const micnote::planner::Item &) {
+        return json{{"contacts", {{{"name", "Jeff"}, {"emails", {"jeff@example.com"}}}}}};
+      };
+    }
+    o.lookup_timeout = std::chrono::seconds(5);
     o.now = Clock();
     o.link_timeout = std::chrono::milliseconds(20);
     o.http = http_;
@@ -1259,12 +1421,18 @@ class PipelineTest : public TranscribeTest {
     return body;
   }
   static void OnEvent(void *ud, const char *event_json) {
-    static_cast<PipelineTest *>(ud)->Emit(event_json);
+    auto *self = static_cast<PipelineTest *>(ud);
+    if (self->on_event_) {
+      self->on_event_(json::parse(event_json));
+    }
+    self->Emit(event_json);
   }
 
   // NOLINTBEGIN(cppcoreguidelines-non-private-member-variables-in-classes): test fixture state
   jobs::LlmFactory llm_factory_;
   std::shared_ptr<ScriptedHttp> http_;
+  bool host_lookups_ = false;  // no fetch: the "app" answers the lookups
+  std::function<void(const json &)> on_event_;
   std::unique_ptr<micnote::api::Context> ctx_;
   // NOLINTEND(cppcoreguidelines-non-private-member-variables-in-classes)
 };
@@ -1331,6 +1499,66 @@ TEST_F(PipelineTest, TranscriptionChainsIntoPlanning) {
   EXPECT_EQ(Call("actions.list@1", R"({"recording":"x"})")["_status"], MN_E_INVALID);
   EXPECT_EQ(Call("actions.get@1", "{}")["_status"], MN_E_INVALID);
   EXPECT_EQ(Call("actions.get@1", R"({"id":999})")["_status"], MN_E_NOT_FOUND);
+  // A redo, on request.
+  const json redo = {{"action", a["id"]}, {"instruction", "make it shorter"}};
+  const auto r = ctx_->Submit("planner.redraft@1", redo.dump());
+  ASSERT_EQ(r.status, MN_OK) << r.error_json;
+  WaitFor("job.done", static_cast<std::int64_t>(r.job));
+  EXPECT_EQ(Call("actions.get@1", R"({"id":)" + a["id"].dump() + "}")["revision"], 2);
+  for (const char *bad : {R"({"instruction":"x"})", R"({"action":1})",
+                          R"({"action":1,"instruction":""})", R"({"action":1,"instruction":3})"}) {
+    EXPECT_EQ(ctx_->Submit("planner.redraft@1", bad).status, MN_E_INVALID) << bad;
+  }
+  EXPECT_EQ(ctx_->Submit("planner.redraft@1",
+                         json{{"action", 1}, {"instruction", std::string(2001, 'x')}}.dump())
+                .status,
+            MN_E_INVALID);
+}
+
+// The app answers the lookups: from its event callback, on the job's own
+// thread, while the job waits (the answer doesn't need the database).
+TEST_F(PipelineTest, TheAppAnswersTheLookups) {
+  const auto llm = std::make_shared<FakeLlm>();
+  llm_factory_ = [llm] {
+    return std::expected<std::shared_ptr<micnote::planner::Llm>, micnote::planner::LlmError>(llm);
+  };
+  host_lookups_ = true;
+  std::atomic<int> answered{0};
+  on_event_ = [&](const json &e) {
+    if (e["type"] != "planner.fetch") {
+      return;
+    }
+    EXPECT_EQ(e["fetcher"], "contacts.lookup");
+    const json answer = {{"req", e["req"]},
+                         {"result", {{{"name", "Jeff"}, {"emails", {"jeff@example.com"}}}}}};
+    EXPECT_EQ(ctx_->Call("planner.fetch_result@1", answer.dump()).status, MN_OK);
+    ++answered;
+  };
+  Open(true);
+  const json set = Call("planner.lookups@1", R"({"fetchers":["contacts.lookup"]})");
+  ASSERT_EQ(set["_status"], MN_OK) << set;
+  EXPECT_EQ(set["fetchers"], json({"contacts.lookup"}));
+  ASSERT_EQ(ctx_->Submit("sync.run@1", R"({"usb":"fake"})").status, MN_OK);
+  const std::int64_t rec = WaitFor("items.ready")["recording"].get<std::int64_t>();
+  EXPECT_GE(answered.load(), 1);
+  const json actions = Call("actions.list@1", R"({"recording":)" + std::to_string(rec) + "}");
+  ASSERT_EQ(actions["actions"].size(), 1U) << actions;
+  EXPECT_EQ(actions["actions"][0]["draft"]["params"]["to"][0], "jeff@example.com")
+      << "the app's contact grounded the address";
+
+  // Bad calls.
+  for (const char *bad : {"{}", R"({"fetchers":"x"})", R"({"fetchers":[3]})",
+                          R"({"fetchers":["mail.send"]})", "not json"}) {
+    EXPECT_EQ(Call("planner.lookups@1", bad)["_status"], MN_E_INVALID) << bad;
+  }
+  for (const char *bad : {"{}", R"({"req":-1,"result":[]})", R"({"req":"1","result":[]})",
+                          R"({"req":1})", R"({"req":1,"result":[],"error":"e"})", "[]"}) {
+    EXPECT_EQ(Call("planner.fetch_result@1", bad)["_status"], MN_E_INVALID) << bad;
+  }
+  EXPECT_EQ(Call("planner.fetch_result@1", R"({"req":999,"error":"no contacts"})")["_status"],
+            MN_E_NOT_FOUND);
+  EXPECT_EQ(Call("planner.lookups@1", R"({"fetchers":[]})")["fetchers"], json::array());
+  on_event_ = {};
 }
 
 TEST_F(PipelineTest, CloudDraftsThroughTheContext) {
@@ -1410,6 +1638,9 @@ TEST_F(PipelineTest, BadSubmissions) {
   EXPECT_EQ(status("transcribe.run@1", R"({"recording":"x"})"), MN_E_INVALID);
   EXPECT_EQ(status("recordings.list@1", "{}"), MN_E_INVALID);
   EXPECT_EQ(ctx_->Cancel(4242), MN_E_NOT_FOUND);
+  // No language model: nothing to plan or redo drafts with.
+  EXPECT_EQ(status("planner.plan@1", R"({"recording":1})"), MN_E_MODEL);
+  EXPECT_EQ(status("planner.redraft@1", R"({"action":1,"instruction":"x"})"), MN_E_MODEL);
 
   // The store failing (on this thread, where Submit and Call run).
   st::Db::FailAfter(1);

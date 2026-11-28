@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <expected>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -49,6 +51,22 @@ class SchemaRegistry {
 
  private:
   std::map<std::pair<std::string, std::string>, ActionType> actions_;
+};
+
+// The registry a running library uses (stage 4's app registers its
+// connectors while jobs run): a job takes a Snapshot() for as long as it
+// runs, and Add() swaps in a new copy, so what a job reads never changes or
+// goes away under it.
+class LiveRegistry {
+ public:
+  explicit LiveRegistry(SchemaRegistry initial);
+  [[nodiscard]] std::shared_ptr<const SchemaRegistry> Snapshot() const;
+  // As SchemaRegistry::Add.
+  std::expected<void, std::string> Add(std::string_view definition_json);
+
+ private:
+  mutable std::mutex mu_;
+  std::shared_ptr<const SchemaRegistry> current_;
 };
 
 // Why `schema` isn't in the supported subset; empty if it is.

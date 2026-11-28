@@ -84,6 +84,8 @@ int main(int argc, char **argv) try {
       .in = &std::cin,
       .http = {},
       .claude_base_url = {},
+      .github_token = GetEnv("GITHUB_TOKEN") != nullptr ? GetEnv("GITHUB_TOKEN") : "",
+      .github_base_url = {},
   };
   // GCOVR_EXCL_STOP
   const int code = micnote::cli::Run(args, env);

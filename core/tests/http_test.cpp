@@ -178,7 +178,8 @@ bool Has(const Received &r, const std::string &header) {
 
 TEST(CurlClient, PostsAndReads) {
   const std::string big(1 << 20, 'x');
-  MockServer server({Reply(201, "made", "X-Thing:  A b \r\nRetry-After: 7\r\n"), Reply(200, "ok")});
+  MockServer server({Reply(201, "made", "X-Thing:  A b \r\nRetry-After: 7\r\n"), Reply(200, "ok"),
+                     Reply(200, "got")});
   http::CurlClient client;
   http::Request req{.url = server.Url() + "/v1/messages",
                     .headers = {{"x-api-key", "k"}, {"content-type", "application/json"}},
@@ -193,10 +194,17 @@ TEST(CurlClient, PostsAndReads) {
   req.body = big;
   const auto r2 = client.Post(req, {});
   ASSERT_TRUE(r2);
+  req.method = "GET";
+  req.body = "ignored";
+  const auto r3 = client.Post(req, {});
+  ASSERT_TRUE(r3);
   EXPECT_EQ(r2->body, "ok");
+  EXPECT_EQ(r3->body, "got");
 
   const auto seen = server.Seen();
-  ASSERT_EQ(seen.size(), 2U);
+  ASSERT_EQ(seen.size(), 3U);
+  EXPECT_EQ(seen[2].request_line, "GET /v1/messages HTTP/1.1");
+  EXPECT_EQ(seen[2].body, "");
   EXPECT_EQ(seen[0].request_line, "POST /v1/messages HTTP/1.1");
   EXPECT_TRUE(Has(seen[0], "x-api-key: k"));
   EXPECT_TRUE(Has(seen[0], "content-type: application/json"));

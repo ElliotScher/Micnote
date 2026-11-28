@@ -101,13 +101,14 @@ int RunDaemon(std::span<const std::string_view> args, const Env &env) {
     }
   }
 #endif
+  std::shared_ptr<GitHub> github;
   const auto llm = opts.find("--llm");
   if (env.llm || llm != opts.end()) {
     auto made = CliLlm(llm != opts.end() ? &llm->second : nullptr, env);
     if (!made) {
       return made.error();
     }
-    SetPlanner(options, std::move(*made), env);
+    github = SetPlanner(options, std::move(*made), env);
   }
   const bool transcribes = static_cast<bool>(options.engine);
   EventInbox inbox;
@@ -141,6 +142,7 @@ int RunDaemon(std::span<const std::string_view> args, const Env &env) {
     for (const std::string &e : inbox.Take()) {
       Report(e, syncing, env);
     }
+    ReportLookups(github.get(), env);
     const bool now_present = present();
     if (now_present && !was_present && !syncing) {
       const auto s =

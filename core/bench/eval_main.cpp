@@ -16,6 +16,7 @@
 
 #include "plan_score.hpp"
 #include "planner/action_validator.hpp"
+#include "planner/diff.hpp"
 #include "planner/llm/llama_backend.hpp"
 #include "planner/planner.hpp"
 #include "planner/schema_registry.hpp"
@@ -62,7 +63,9 @@ PlanScore RunCase(pl::Llm &llm, const pl::SchemaRegistry &registry, const json &
             .valid = false};
     auto draft = pl::Draft(llm, item, c.at("context"), options);
     if (draft) {
-      f.valid = pl::Validate(registry, *draft, pl::Stage::kDraft).empty();
+      // As the plan job: a review's comments must be on the diff's lines.
+      const auto diff = pl::PrLines(c.at("context"));
+      f.valid = pl::Validate(registry, *draft, pl::Stage::kDraft, diff ? &*diff : nullptr).empty();
       f.draft = std::move(*draft);
     }
     if (show) {

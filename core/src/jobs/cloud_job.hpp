@@ -33,9 +33,9 @@ namespace micnote::jobs {
 inline constexpr std::string_view kClaudeKeySecret = "anthropic_api_key";
 
 struct CloudDeps {
-  const planner::SchemaRegistry *registry = nullptr;
-  // As PlanDeps's: what's known about an item, and where the user is.
-  std::function<nlohmann::json(const planner::Item &)> fetch;
+  const planner::LiveRegistry *registry = nullptr;
+  // As PlanDeps's: where the user is. (What's known about the item is what
+  // its lookups returned when it was planned, kept with it.)
   std::function<int(std::int64_t unix_ms)> utc_offset;
   // How requests go out; without one, nothing can be sent (a build without
   // HTTPS), though a preview can still be made.
@@ -47,6 +47,8 @@ struct CloudDeps {
 };
 
 struct PreparedCloud {
+  // The registry item.intent points into, kept alive with it.
+  std::shared_ptr<const planner::SchemaRegistry> registry;
   planner::Item item;
   nlohmann::json context;
   planner::CloudRequest request;

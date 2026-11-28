@@ -65,6 +65,10 @@ struct Env {
   std::shared_ptr<http::Client> http;
   // Tests: a mock server instead of the Claude API.
   std::string claude_base_url;
+  // The GitHub lookups' token (GITHUB_TOKEN); none: repos.txt only. And,
+  // for tests, a mock server instead of GitHub.
+  std::string github_token;
+  std::string github_base_url;
 };
 
 // Runs one command line (without argv[0]). Returns the exit code: 0 on

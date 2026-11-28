@@ -1,7 +1,8 @@
 // How the core makes an HTTPS request (stage 3 §4.6): an interface, so the
 // Claude backend can be tested against a scripted fake, and the libcurl
 // implementation (https_client.hpp, the optional micnote_http target) stays
-// out of the library's tests. Only POST, which is all the Claude API needs.
+// out of the library's tests. POST (the Claude API) and GET (the read-only
+// GitHub lookups).
 #pragma once
 
 #include <chrono>
@@ -20,6 +21,8 @@ struct Request {
   std::vector<std::pair<std::string, std::string>> headers;
   std::string body;
   std::chrono::seconds timeout{600};
+  // "POST" (with body) or "GET" (body ignored).
+  std::string method = "POST";
 };
 
 struct Response {

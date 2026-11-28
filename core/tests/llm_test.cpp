@@ -157,7 +157,7 @@ TEST_F(Llama, PlansAStoredTranscript) {
                    .avg_logprob = 0,
                    .no_speech_prob = 0}};
     ASSERT_TRUE(st::SaveTranscript(db, t));
-    const auto registry = SchemaRegistry::Builtin().value();
+    const micnote::planner::LiveRegistry registry(SchemaRegistry::Builtin().value());
     micnote::jobs::PlanDeps deps;
     deps.llm = [] {
       return std::expected<std::shared_ptr<micnote::planner::Llm>, LlmError>(

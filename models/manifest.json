@@ -39,6 +39,36 @@
       "bytes": 885098,
       "classes": ["mobile-small", "mobile", "desktop"],
       "license": "MIT"
+    },
+    {
+      "id": "qwen3.5-9b-q4_k_m",
+      "kind": "llm",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+      "bytes": 5680522464,
+      "min_ram_mb": 12288,
+      "classes": ["desktop"],
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "qwen3.5-4b-q4_k_m",
+      "kind": "llm",
+      "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf",
+      "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+      "bytes": 3032091584,
+      "min_ram_mb": 6144,
+      "classes": ["mobile", "desktop"],
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "qwen3.5-2b-q4_k_m",
+      "kind": "llm",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
+      "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+      "bytes": 1280835840,
+      "min_ram_mb": 3072,
+      "classes": ["mobile-small", "mobile", "desktop"],
+      "license": "Apache-2.0"
     }
   ],
   "defaults": [
@@ -46,6 +76,9 @@
     {"class": "desktop", "asr": "whisper-small.en-q5_1", "vad": "silero-v6.2.0"},
     {"class": "mobile", "min_ram_mb": 7168, "asr": "whisper-small.en-q5_1", "vad": "silero-v6.2.0"},
     {"class": "mobile", "asr": "whisper-base.en-q5_1", "vad": "silero-v6.2.0"},
-    {"class": "mobile-small", "asr": "whisper-base.en-q5_1", "vad": "silero-v6.2.0"}
+    {"class": "mobile-small", "asr": "whisper-base.en-q5_1", "vad": "silero-v6.2.0"},
+    {"class": "desktop", "min_ram_mb": 16384, "gpu": true, "llm": "qwen3.5-9b-q4_k_m"},
+    {"class": "desktop", "llm": "qwen3.5-4b-q4_k_m"},
+    {"class": "mobile", "min_ram_mb": 7168, "llm": "qwen3.5-4b-q4_k_m"}
   ]
 }

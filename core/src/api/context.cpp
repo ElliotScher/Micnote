@@ -463,6 +463,7 @@ std::expected<json, ApiError> RegisterConnector(Context &ctx, store::Db & /*db*/
   return json{{"connector", connector}, {"version", version}, {"actions", actions}};
 }
 
+#if defined(MICNOTE_HAVE_CLOUD)
 std::expected<json, ApiError> CloudPreview(Context &ctx, store::Db &db, const json &p) {
   const auto item = IntParam(p, "item");
   if (!item) {
@@ -491,6 +492,7 @@ std::expected<json, ApiError> CloudPreview(Context &ctx, store::Db &db, const js
               {"redactions", r.redactor.Count()},  // GCOVR_EXCL_LINE: cleanup
               {"can_send", static_cast<bool>(ctx.cloud_deps().http)}};
 }
+#endif
 // GCOVR_EXCL_BR_STOP
 
 const std::map<std::string, Handler, std::less<>> &Methods() {
@@ -511,7 +513,9 @@ const std::map<std::string, Handler, std::less<>> &Methods() {
       {"items.list@1", ItemsList},
       {"actions.list@1", ActionsList},
       {"actions.get@1", ActionsGet},
+#if defined(MICNOTE_HAVE_CLOUD)
       {"planner.cloud_preview@1", CloudPreview},
+#endif
       {"planner.register_connector@1", RegisterConnector},
   };
   // GCOVR_EXCL_BR_STOP
@@ -578,6 +582,7 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
   if (!options_.fetch) {
     options_.fetch = [this](const planner::Item &item) { return lookups_->Fetch(item); };
   }
+#if defined(MICNOTE_HAVE_CLOUD)
   cloud_deps_ = jobs::CloudDeps{.registry = &schemas_,
                                 .utc_offset = options_.utc_offset,
                                 .http = options_.http,
@@ -590,6 +595,7 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
     queue_->Register("cloud_draft",
                      [this](jobs::JobContext &ctx) { return RunCloudDraft(ctx, cloud_deps_); });
   }
+#endif
   if (options_.llm) {
     plan_deps_ = jobs::PlanDeps{.llm = options_.llm,
                                 .registry = &schemas_,
@@ -670,6 +676,7 @@ Context::Submitted Context::Submit(std::string_view method, std::string_view par
                     R"("instruction" must be what to change, up to 2000 characters)");
     }
     ref = *action;
+#if defined(MICNOTE_HAVE_CLOUD)
   } else if (method == "planner.cloud_draft@1") {
     kind = "cloud_draft";
     if (!queue_->Handles(kind)) {
@@ -684,6 +691,7 @@ Context::Submitted Context::Submit(std::string_view method, std::string_view par
                     R"("preview_hash" must be the hash planner.cloud_preview returned)");
     }
     ref = *item;
+#endif
   } else {
     return reject(MN_E_INVALID, "unknown_method", "no job method \"" + std::string(method) + "\"");
   }

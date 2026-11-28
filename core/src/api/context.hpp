@@ -17,7 +17,10 @@
 #include <string_view>
 
 #include "api/lookups.hpp"
+#include "http/http.hpp"
+#if defined(MICNOTE_HAVE_CLOUD)
 #include "jobs/cloud_job.hpp"
+#endif
 #include "jobs/plan_job.hpp"
 #include "jobs/queue.hpp"
 #include "jobs/sync_job.hpp"
@@ -65,8 +68,9 @@ struct ContextOptions {
   // False for read-only users (micnote-cli db): the store opens, but queued
   // jobs stay queued instead of running (a leftover sync would open a port).
   bool run_jobs = true;
-  // How Claude is reached (cloud_job.hpp); without it, items can be
-  // previewed for the cloud but not sent. base_url and wait: for tests.
+  // How Claude is reached (cloud_job.hpp), in builds with MICNOTE_CLOUD
+  // (off by default); without it, items can be previewed for the cloud but
+  // not sent. base_url and wait: for tests.
   std::shared_ptr<http::Client> http;
   std::string claude_base_url;
   std::function<bool(std::chrono::milliseconds)> claude_wait;
@@ -112,7 +116,9 @@ class Context {
   [[nodiscard]] const std::filesystem::path &models_dir() const { return options_.models_dir; }
   [[nodiscard]] const models::Registry &registry() const { return registry_; }
   [[nodiscard]] const models::Device &device() const { return device_; }
+#if defined(MICNOTE_HAVE_CLOUD)
   [[nodiscard]] const jobs::CloudDeps &cloud_deps() const { return cloud_deps_; }
+#endif
   [[nodiscard]] HostLookups &lookups() { return *lookups_; }
   [[nodiscard]] planner::LiveRegistry &schemas() { return schemas_; }
   void Emit(const std::string &event_json) const;
@@ -140,7 +146,9 @@ class Context {
   planner::LiveRegistry schemas_{
       planner::SchemaRegistry::Builtin().value_or(planner::SchemaRegistry())};
   jobs::PlanDeps plan_deps_;
+#if defined(MICNOTE_HAVE_CLOUD)
   jobs::CloudDeps cloud_deps_;
+#endif
   std::unique_ptr<HostLookups> lookups_;
   // Last: it stops (joining its workers) before the store goes away.
   std::unique_ptr<jobs::JobQueue> queue_;

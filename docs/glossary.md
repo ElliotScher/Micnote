@@ -342,7 +342,7 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Real-time factor (RTF):** how long transcription takes compared with the audio's length. An RTF of 0.1 means an hour of audio takes 6 minutes.
 
-**Redaction, redacted preview:** removing sensitive details before sharing text. *In Micnote:* before anything goes to Claude (only if you ask), email addresses, phone numbers, anything that looks like a secret key, and words you've listed are replaced with placeholders; you see exactly what will be sent, and the real details are put back on your device afterwards. Names of people are kept by default, because drafts need them, but can be redacted too.
+**Redaction, redacted preview:** removing sensitive details before sharing text. *In Micnote:* before anything would go to Claude (an option that's built but switched off), email addresses, phone numbers, anything that looks like a secret key, and words you've listed are replaced with placeholders; you see exactly what will be sent, and the real details are put back on your device afterwards. Names of people are kept by default, because drafts need them, but can be redacted too.
 
 **Release, tag, signing:** a *release* is a finished version published for people to install. A git *tag* marks the exact source it was built from. *Signing* attaches a cryptographic signature proving the files came from the project and weren't changed.
 

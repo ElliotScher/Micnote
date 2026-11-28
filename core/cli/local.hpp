@@ -55,7 +55,9 @@ inline constexpr std::string_view kRunUsage =
 // args without argv[0], args[0] being "db" / "run". Exit codes as Run().
 int Db(std::span<const std::string_view> args, const Env &env);
 int Plan(std::span<const std::string_view> args, const Env &env);
+#if defined(MICNOTE_HAVE_CLOUD)
 int Cloud(std::span<const std::string_view> args, const Env &env);
+#endif
 int RunDaemon(std::span<const std::string_view> args, const Env &env);
 
 // $XDG_DATA_HOME/micnote, else ~/.local/share/micnote (%LOCALAPPDATA%\micnote

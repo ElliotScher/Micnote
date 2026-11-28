@@ -27,6 +27,7 @@
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {
+        "MICNOTE_CLOUD": "ON",
         "CMAKE_BUILD_TYPE": "Debug",
         "MICNOTE_WERROR": "ON"
       }
@@ -48,6 +49,7 @@
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {
+        "MICNOTE_CLOUD": "ON",
         "CMAKE_BUILD_TYPE": "Debug",
         "MICNOTE_WERROR": "ON",
         "MICNOTE_SANITIZERS": "address;undefined"
@@ -82,6 +84,7 @@
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {
+        "MICNOTE_CLOUD": "ON",
         "CMAKE_BUILD_TYPE": "Debug",
         "MICNOTE_WERROR": "ON",
         "MICNOTE_COVERAGE": "ON"

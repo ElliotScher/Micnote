@@ -28,10 +28,8 @@ add_executable(micnote_tests
   planner_schema_test.cpp
   planner_grammar_test.cpp
   planner_test.cpp
-  redact_test.cpp
   diff_test.cpp
   lookups_test.cpp
-  cloud_test.cpp
   client_test.cpp
   usb_serial_test.cpp)
 target_link_libraries(micnote_tests PRIVATE
@@ -43,6 +41,10 @@ target_compile_definitions(micnote_tests
           "MICNOTE_TESTVECTORS_DIR=\"${PROJECT_SOURCE_DIR}/../proto/testvectors\"")
 # PRE_TEST: list the tests when ctest runs, not at build time, so building
 # never needs to execute a test binary (cross builds, missing runtime DLLs).
+# Drafting with Claude, in builds with -DMICNOTE_CLOUD=ON.
+if(MICNOTE_CLOUD)
+  target_sources(micnote_tests PRIVATE redact_test.cpp cloud_test.cpp)
+endif()
 # The CLI's commands, when the CLI is built.
 if(TARGET micnote_cli_lib)
   target_sources(micnote_tests PRIVATE cli_test.cpp github_test.cpp)

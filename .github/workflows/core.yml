@@ -183,7 +183,7 @@ jobs:
           echo "$MODEL_SHA256  ci-models/ggml-tiny.en.bin" | shasum -a 256 -c
       - name: Build
         run: |
-          cmake --preset asr -DMICNOTE_ASR_GPU=${{ matrix.gpu }} -DMICNOTE_LLM=ON -DMICNOTE_HTTPS=ON
+          cmake --preset asr -DMICNOTE_ASR_GPU=${{ matrix.gpu }} -DMICNOTE_LLM=ON -DMICNOTE_HTTPS=ON -DMICNOTE_CLOUD=ON
           cmake --build --preset asr --target micnote_asr_tests micnote_llm_tests micnote_http_tests micnote-cli micnote-wer micnote-eval
       - name: Transcribe
         env:
@@ -199,7 +199,9 @@ jobs:
 
   lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # clang-tidy over every file takes about 20 minutes on a hosted runner
+    # since the HTTPS and cloud code joined the lint build (2026-11-28).
+    timeout-minutes: 45
     env:
       CC: clang-20
       CXX: clang++-20

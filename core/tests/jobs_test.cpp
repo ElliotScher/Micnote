@@ -29,7 +29,9 @@
 #include "api/context.hpp"
 #include "asr/transcribe.hpp"
 #include "fake_puck.hpp"
+#if defined(MICNOTE_HAVE_CLOUD)
 #include "jobs/cloud_job.hpp"
+#endif
 #include "jobs/queue.hpp"
 #include "jobs/sync_job.hpp"
 #include "jobs/transcribe_job.hpp"
@@ -1131,6 +1133,7 @@ class ScriptedHttp final : public micnote::http::Client {
   std::vector<micnote::http::Request> sent;
 };
 
+#if defined(MICNOTE_HAVE_CLOUD)
 class CloudTest : public PlanTest {
  public:
   CloudTest() {
@@ -1375,6 +1378,8 @@ TEST_F(CloudTest, StoreFailures) {
   }
 }
 
+#endif
+
 // ---- through the Context: submit, chain, cancel, jobs.* ------------------------------
 
 class PipelineTest : public TranscribeTest {
@@ -1561,6 +1566,7 @@ TEST_F(PipelineTest, TheAppAnswersTheLookups) {
   on_event_ = {};
 }
 
+#if defined(MICNOTE_HAVE_CLOUD)
 TEST_F(PipelineTest, CloudDraftsThroughTheContext) {
   const auto llm = std::make_shared<FakeLlm>();
   llm_factory_ = [llm] {
@@ -1614,6 +1620,8 @@ TEST_F(PipelineTest, CloudDraftsThroughTheContext) {
   ASSERT_EQ(http_->sent.size(), 1U);
   EXPECT_EQ(http_->sent[0].body, preview["body"].get<std::string>());
 }
+
+#endif
 
 TEST_F(PipelineTest, WithoutAnEngineRecordingsStaySynced) {
   Open(false);

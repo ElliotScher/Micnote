@@ -58,7 +58,10 @@ struct Options {
 };
 
 int Usage(const Env &env) {
-  *env.err << kUsage << kRunUsage << kPlanUsage << kCloudUsage << kDbUsage << kModelsUsage;
+  *env.err << kUsage << kRunUsage << kPlanUsage << kDbUsage << kModelsUsage;
+#if defined(MICNOTE_HAVE_CLOUD)
+  *env.err << kCloudUsage;
+#endif
 #if defined(MICNOTE_HAVE_ASR)
   *env.err << kTranscribeUsage;
 #endif
@@ -569,7 +572,10 @@ int Run(std::span<const std::string_view> args, const Env &env) {
     return kOk;
   }
   if (args.size() == 1 && (args.front() == "--help" || args.front() == "-h")) {
-    *env.out << kUsage << kRunUsage << kPlanUsage << kCloudUsage << kDbUsage << kModelsUsage;
+    *env.out << kUsage << kRunUsage << kPlanUsage << kDbUsage << kModelsUsage;
+#if defined(MICNOTE_HAVE_CLOUD)
+    *env.out << kCloudUsage;
+#endif
 #if defined(MICNOTE_HAVE_ASR)
     *env.out << kTranscribeUsage;
 #endif
@@ -590,9 +596,11 @@ int Run(std::span<const std::string_view> args, const Env &env) {
   if (args.front() == "run") {
     return RunDaemon(args, env);
   }
+#if defined(MICNOTE_HAVE_CLOUD)
   if (args.front() == "cloud") {
     return Cloud(args, env);
   }
+#endif
 #if defined(MICNOTE_HAVE_ASR)
   if (args.front() == "transcribe") {
     return Transcribe(args, env);

@@ -17,7 +17,9 @@
 #include <vector>
 
 #include "http/https_client.hpp"
+#if defined(MICNOTE_HAVE_CLOUD)
 #include "planner/llm/claude_backend.hpp"
+#endif
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -241,6 +243,7 @@ TEST(CurlClient, Failures) {
   EXPECT_EQ(client.Post(To(plain.Url("https")), {}).error(), http::Error::kTls);
 }
 
+#if defined(MICNOTE_HAVE_CLOUD)
 TEST(CurlClient, ClaudeThroughTheWire) {
   const std::string answer =
       R"({"model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input_tokens":10,"output_tokens":3}})";
@@ -266,5 +269,6 @@ TEST(CurlClient, ClaudeThroughTheWire) {
     EXPECT_TRUE(Has(s, "anthropic-beta: server-side-fallback-2026-07-01"));
   }
 }
+#endif
 
 }  // namespace

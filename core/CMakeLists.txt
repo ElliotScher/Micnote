@@ -34,6 +34,7 @@ option(MICNOTE_ASR "Build micnote_asr (whisper.cpp) and micnote-cli transcribe" 
 option(MICNOTE_LLM "Build micnote_llm (llama.cpp)" OFF)
 # The Claude backend's HTTPS client: the system's libcurl (on Debian and
 # Ubuntu, libcurl4-openssl-dev; macOS has it).
+option(MICNOTE_CLOUD "Build drafting with Claude (off: see below)" OFF)
 option(MICNOTE_HTTPS "Build micnote_http (libcurl) and micnote-cli's Claude backend" OFF)
 # micnote-cli keeps its keys in the OS keychain (hrantzsch/keychain; on Linux
 # it needs libsecret-1 and glib-2.0, which bootstrap installs). Off: files only.
@@ -173,12 +174,8 @@ add_library(micnote_impl STATIC
   src/planner/action_validator.cpp
   src/planner/grammar.cpp
   src/planner/planner.cpp
-  src/planner/redact.cpp
   src/planner/diff.cpp
-  src/planner/cloud.cpp
-  src/jobs/cloud_job.cpp
   src/api/lookups.cpp
-  src/planner/llm/claude_backend.cpp
   src/http/http.cpp
   $<$<BOOL:${WIN32}>:src/crypto/threading_win32.cpp>
   src/jobs/queue.cpp
@@ -193,6 +190,19 @@ target_include_directories(micnote_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(micnote_impl PUBLIC micnote::proto tfpsacrypto micnote::sqlite nlohmann_json::nlohmann_json
   PRIVATE micnote::warnings opus)
 set_target_properties(micnote_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Drafting with Claude (stage 3 §4.5, §4.6): off, because Anthropic only lets
+# apps use Claude through per-use API billing, and Micnote uses a cloud
+# service only through a subscription the user already has. The code stays,
+# built and tested by the coverage, sanitizer and lint presets, for the day a
+# subscription route exists.
+if(MICNOTE_CLOUD)
+  target_sources(micnote_impl PRIVATE
+    src/planner/redact.cpp
+    src/planner/cloud.cpp
+    src/planner/llm/claude_backend.cpp
+    src/jobs/cloud_job.cpp)
+  target_compile_definitions(micnote_impl PUBLIC MICNOTE_HAVE_CLOUD=1)
+endif()
 
 if(MICNOTE_SHARED)
   add_library(micnote SHARED)

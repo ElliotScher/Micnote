@@ -1037,6 +1037,7 @@ TEST_F(CliStore, PlanAndItsDrafts) {
   EXPECT_EQ(stopped, 1);
 }
 
+#if defined(MICNOTE_HAVE_CLOUD)
 // Plays the Claude API's part for `cloud draft`.
 class MockClaude final : public micnote::http::Client {
  public:
@@ -1127,6 +1128,8 @@ TEST_F(CliStore, CloudPreviewAndDraft) {
   EXPECT_EQ(std::string(reinterpret_cast<const char *>(key.data()), key.size()), "sk-ant-test-key");
 }
 
+#endif
+
 // Answers GitHub's repository list, and nothing else.
 class MockGitHubApi final : public micnote::http::Client {
  public:
@@ -1179,6 +1182,7 @@ TEST_F(CliStore, PlanWithGitHub) {
   ASSERT_EQ(Run({"plan", "--recording", "1"}), 0) << err();
   EXPECT_TRUE(err().contains("GitHub lookups: can't reach GitHub: no connection")) << err();
   EXPECT_EQ(Run({"plan", "--action", "999", "--change", "x"}), 1);
+#if defined(MICNOTE_HAVE_CLOUD)
   ASSERT_EQ(Run({"db", "items", "--recording", "1"}), 0);
   const std::string item = out().substr(5, out().find(' ', 5) - 5);  // "item N [..."
   // A preview uses what was looked up when the item was planned: GitHub
@@ -1187,8 +1191,10 @@ TEST_F(CliStore, PlanWithGitHub) {
   ASSERT_EQ(Run({"cloud", "preview", "--item", item}), 0) << err();
   EXPECT_EQ(github->urls.size(), asked);
   EXPECT_FALSE(err().contains("GitHub lookups:")) << err();
+#endif
 }
 
+#if defined(MICNOTE_HAVE_CLOUD)
 TEST_F(CliStore, CloudProblems) {
   for (const std::vector<std::string> &bad :
        std::vector<std::vector<std::string>>{{"cloud"},
@@ -1240,6 +1246,8 @@ TEST_F(CliStore, CloudProblems) {
   EXPECT_EQ(Run({"cloud", "key"}), 1);
   EXPECT_TRUE(err().contains("can't save the key")) << err();
 }
+
+#endif
 
 TEST_F(CliStore, PlanProblems) {
   for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{

@@ -300,9 +300,17 @@ TEST_F(ContextTest, StoreErrorsAreReportedNotThrown) {
     EXPECT_NE(r.status, MN_OK) << m;
     EXPECT_TRUE(r.body.contains("error")) << m;
   }
-  for (const char *m :
-       {"recordings.get@1", "recordings.delete@1", "transcripts.get@1", "items.list@1",
-        "actions.list@1", "actions.get@1", "planner.cloud_preview@1"}) {
+  for (const char *m : {
+           "recordings.get@1",
+           "recordings.delete@1",
+           "transcripts.get@1",
+           "items.list@1",
+           "actions.list@1",
+           "actions.get@1",
+#if defined(MICNOTE_HAVE_CLOUD)
+           "planner.cloud_preview@1",
+#endif
+       }) {
     st::Db::FailAfter(1);
     EXPECT_EQ(Call(m, R"({"id":1,"recording":1,"item":1})").status, MN_E_IO) << m;
     st::Db::FailAfter(0);

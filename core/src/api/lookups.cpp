@@ -25,8 +25,14 @@ constexpr std::array<Slot, 5> kSlots = {
      {.fetcher = "calendar.free_busy", .key = "busy", .object = false}}};
 
 const Slot *Find(std::string_view fetcher) {
-  const auto *const it = std::ranges::find(kSlots, fetcher, &Slot::fetcher);
-  return it != kSlots.end() ? &*it : nullptr;
+  // A loop, not std::ranges::find: its iterator is a pointer with some
+  // standard libraries and a class with others (MSVC's).
+  for (const Slot &s : kSlots) {
+    if (s.fetcher == fetcher) {
+      return &s;
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace

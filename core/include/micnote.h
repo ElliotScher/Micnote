@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to this header. */
-#define MN_ABI_VERSION 1
+#define MN_ABI_VERSION 2
 
 typedef struct mn_context mn_context;
 
@@ -57,17 +57,24 @@ enum {
 };
 
 /*
- * Secrets the core needs (db_key, host_x25519_priv, link_key/<device>) are
- * kept by the host app, in the platform's secure storage:
- * - get_secret copies the secret `name` into out[cap] and sets *len; returns
- *   0, 1 if there is no such secret, or anything else for an error.
- * - set_secret stores it; returns 0, or non-zero for an error.
- * They may be called from any core thread.
+ * Secrets the core needs ("db_key", "host.key", "pucks/<device id>.link")
+ * are kept by the host app, in the platform's secure storage. ABI 2: the
+ * host hands all of them over in mn_config, and the core keeps them in
+ * memory (a callback the core's threads could call wouldn't work from Dart,
+ * which can't answer another thread synchronously). When the core creates,
+ * changes or removes one (pairing makes a link key, say), it emits
+ * {"type":"secrets.changed","names":[...]}: names only, never values. The
+ * host then calls mn_call("secrets.get@1", {"name": ...}), which answers
+ * {"name": ..., "value": base64 or null if removed}, and saves it.
  */
-typedef int (*mn_get_secret_fn)(void *user_data, const char *name, uint8_t *out, size_t cap,
-                                size_t *len);
-typedef int (*mn_set_secret_fn)(void *user_data, const char *name, const uint8_t *data, size_t len);
-/* Events (JSON), called on core threads; may be NULL. */
+typedef struct mn_secret {
+  const char *name;
+  const uint8_t *data;
+  size_t len;
+} mn_secret;
+
+/* Events (JSON), called on core threads; may be NULL. See mn_config.flags
+ * for who owns event_json. */
 typedef void (*mn_event_fn)(void *user_data, const char *event_json);
 
 typedef struct mn_config {
@@ -77,11 +84,22 @@ typedef struct mn_config {
    * NULL. */
   const char *data_dir;
   const char *models_dir;
-  mn_get_secret_fn get_secret;
-  mn_set_secret_fn set_secret;
+  /* Every secret the host keeps for the core, copied by mn_context_create.
+   * "db_key" must be there: 32 random bytes the host makes the first time
+   * and saves before calling mn_context_create (so the database can never be
+   * left with a key nobody stored). MN_E_CRYPTO without it. */
+  const mn_secret *secrets;
+  size_t secret_count;
   mn_event_fn on_event;
   void *user_data;
+  /* MN_EVENTS_OWNED: each event_json is a copy the host frees with mn_free,
+   * so it can be read after on_event returns (a Dart NativeCallable.listener
+   * runs later, on its own isolate). Without it, event_json is only valid
+   * during the call. */
+  uint32_t flags;
 } mn_config;
+
+#define MN_EVENTS_OWNED 1u
 
 /*
  * libmicnote's version as "MAJOR.MINOR.PATCH". The string has static storage
@@ -93,9 +111,9 @@ MN_API const char *mn_version(void);
 MN_API uint32_t mn_abi_version(void);
 
 /*
- * Opens the store in config->data_dir (creating the database key on first
- * use) and returns a context. On failure *out is NULL and the status says
- * why: MN_E_CRYPTO for a database the stored key can't open.
+ * Opens the store in config->data_dir with the db_key in config->secrets,
+ * and returns a context. On failure *out is NULL and the status says why:
+ * MN_E_CRYPTO without a 32-byte db_key, or for a database it can't open.
  */
 MN_API mn_status mn_context_create(const mn_config *config, mn_context **out);
 

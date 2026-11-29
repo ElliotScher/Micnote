@@ -110,7 +110,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ninja-build clang-20 libgtk-3-dev xvfb
+          # libsecret: flutter_secure_storage, where the app keeps its keys.
+          sudo apt-get install -yq ninja-build clang-20 libgtk-3-dev libsecret-1-dev xvfb
           echo /usr/lib/llvm-20/bin >>"$GITHUB_PATH"
       - name: Install tools (macOS)
         if: runner.os == 'macOS'

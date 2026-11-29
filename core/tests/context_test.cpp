@@ -382,29 +382,74 @@ TEST(ContextOpen, Failures) {
   // The C config without its required parts.
   const mn_config empty{};
   EXPECT_EQ(Context::Open(empty).error().status, MN_E_INVALID);
-  const auto get = [](void *, const char *, std::uint8_t *, std::size_t, std::size_t *) {
-    return 1;
-  };
-  const auto set = [](void *, const char *, const std::uint8_t *, std::size_t) { return 0; };
   const std::string d = (dir / "d4").string();
-  EXPECT_EQ(Context::Open(mn_config{.data_dir = d.c_str(),
-                                    .models_dir = nullptr,
-                                    .get_secret = nullptr,
-                                    .set_secret = set,
-                                    .on_event = nullptr,
-                                    .user_data = nullptr})
-                .error()
-                .status,
-            MN_E_INVALID);
-  EXPECT_EQ(Context::Open(mn_config{.data_dir = d.c_str(),
-                                    .models_dir = nullptr,
-                                    .get_secret = get,
-                                    .set_secret = nullptr,
-                                    .on_event = nullptr,
-                                    .user_data = nullptr})
-                .error()
-                .status,
-            MN_E_INVALID);
+  const auto open = [&](const mn_secret *secrets, std::size_t n, mn_event_fn on_event = nullptr,
+                        void *ud = nullptr, std::uint32_t flags = 0) {
+    return Context::Open(mn_config{.data_dir = d.c_str(),
+                                   .models_dir = nullptr,
+                                   .secrets = secrets,
+                                   .secret_count = n,
+                                   .on_event = on_event,
+                                   .user_data = ud,
+                                   .flags = flags});
+  };
+  EXPECT_EQ(open(nullptr, 1).error().status, MN_E_INVALID);
+  EXPECT_EQ(open(nullptr, 0).error().code, "no_db_key") << "the host must make it";
+  std::array<std::uint8_t, 32> key{};
+  key.fill(7);
+  std::array<mn_secret, 2> list = {mn_secret{.name = "db_key", .data = key.data(), .len = 16},
+                                   mn_secret{.name = "x", .data = nullptr, .len = 0}};
+  EXPECT_EQ(open(list.data(), 2).error().code, "no_db_key") << "16 bytes isn't a db_key";
+  list[0].len = 32;
+  list[1].len = 3;
+  EXPECT_EQ(open(list.data(), 2).error().status, MN_E_INVALID) << "no data for 3 bytes";
+  list[1] = mn_secret{.name = "../x", .data = key.data(), .len = 1};
+  EXPECT_EQ(open(list.data(), 2).error().status, MN_E_INVALID);
+  list[1] = mn_secret{.name = nullptr, .data = key.data(), .len = 1};
+  EXPECT_EQ(open(list.data(), 2).error().status, MN_E_INVALID);
+  // Opened: secrets are read back, and a change is reported by name only.
+  list[1] = mn_secret{.name = "host.key", .data = key.data(), .len = 2};
+  std::vector<std::string> events;
+  const auto record = [](void *ud, const char *e) {
+    static_cast<std::vector<std::string> *>(ud)->emplace_back(e);
+  };
+  {
+    auto ctx = open(list.data(), 2, record, &events);
+    ASSERT_TRUE(ctx) << ctx.error().message;
+    const auto got = (*ctx)->Call("secrets.get@1", R"({"name":"host.key"})");
+    EXPECT_EQ(json::parse(got.json), json::parse(R"({"name":"host.key","value":"Bwc="})"));
+    for (const auto &[bytes, b64] : std::vector<std::pair<std::size_t, std::string>>{
+             {1, "Bw=="}, {3, "BwcH"}, {4, "BwcHBw=="}}) {
+      ASSERT_TRUE((*ctx)->secrets().Set("k", std::as_bytes(std::span(key.data(), bytes))));
+      EXPECT_EQ(json::parse((*ctx)->Call("secrets.get@1", R"({"name":"k"})").json)["value"], b64);
+    }
+    EXPECT_EQ(events.back(), R"({"names":["k"],"type":"secrets.changed"})");
+    EXPECT_FALSE(events.back().contains("Bw")) << "never the value";
+    ASSERT_TRUE((*ctx)->secrets().Remove("k"));
+    EXPECT_EQ(json::parse((*ctx)->Call("secrets.get@1", R"({"name":"k"})").json)["value"], nullptr);
+    EXPECT_EQ((*ctx)->Call("secrets.get@1", R"({"name":".."})").status, MN_E_INVALID);
+    EXPECT_EQ((*ctx)->Call("secrets.get@1", "{}").status, MN_E_INVALID);
+  }
+  // Owned events: copies for the host to free (as a Dart listener needs).
+  {
+    std::vector<std::string> owned;
+    const auto take = [](void *ud, const char *e) {
+      static_cast<std::vector<std::string> *>(ud)->emplace_back(e);
+      std::free(const_cast<char *>(e));  // NOLINT: what mn_free does
+    };
+    auto ctx = open(list.data(), 2, take, &owned, MN_EVENTS_OWNED);
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE((*ctx)->secrets().Set("k", std::as_bytes(std::span(key.data(), 1))));
+    (*ctx)->Emit(R"({"type":"x"})");
+    ASSERT_GE(owned.size(), 2U);
+    EXPECT_EQ(owned.back(), R"({"type":"x"})");
+    EXPECT_TRUE(owned[owned.size() - 2].contains("secrets.changed"));
+  }
+  {
+    auto silent = open(list.data(), 2);  // no event callback: changes still apply
+    ASSERT_TRUE(silent);
+    ASSERT_TRUE((*silent)->secrets().Set("k", std::as_bytes(std::span(key.data(), 1))));
+  }
 
   // No event callback: events are dropped.
   {
@@ -412,6 +457,9 @@ TEST(ContextOpen, Failures) {
         Context::Open(dir / "d5", std::make_unique<FileSecrets>(dir / "s5"), nullptr, nullptr);
     ASSERT_TRUE(quiet);
     (*quiet)->Emit(R"({"type":"nobody.listens"})");
+    // A store that can't read a secret (too big to be one).
+    std::ofstream(dir / "s5" / "huge") << std::string(5000, 'x');
+    EXPECT_EQ((*quiet)->Call("secrets.get@1", R"({"name":"huge"})").status, MN_E_CRYPTO);
   }
   std::error_code ec;
   fs::remove_all(dir, ec);

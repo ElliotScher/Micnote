@@ -33,9 +33,9 @@ external int mn_call(
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<mn_context>, ffi.Uint64)>()
 external int mn_cancel(ffi.Pointer<mn_context> ctx, int job_id);
 
-/// Opens the store in config->data_dir (creating the database key on first
-/// use) and returns a context. On failure *out is NULL and the status says
-/// why: MN_E_CRYPTO for a database the stored key can't open.
+/// Opens the store in config->data_dir with the db_key in config->secrets,
+/// and returns a context. On failure *out is NULL and the status says why:
+/// MN_E_CRYPTO without a 32-byte db_key, or for a database it can't open.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<mn_config>,
@@ -84,6 +84,120 @@ external int mn_submit(
 @ffi.Native<ffi.Pointer<ffi.Char> Function()>()
 external ffi.Pointer<ffi.Char> mn_version();
 
-final class mn_config extends ffi.Opaque {}
+const int MN_ABI_VERSION = 2;
+
+const int MN_EVENTS_OWNED = 1;
+
+const int MN_E_BUSY = 5;
+
+const int MN_E_CANCELLED = 8;
+
+const int MN_E_CRYPTO = 3;
+
+const int MN_E_DEVICE = 6;
+
+const int MN_E_INTERNAL = 99;
+
+const int MN_E_INVALID = 1;
+
+const int MN_E_IO = 2;
+
+const int MN_E_MODEL = 7;
+
+const int MN_E_NOT_FOUND = 4;
+
+const int MN_OK = 0;
+
+final class mn_config extends ffi.Struct {
+  /// UTF-8 paths, copied by mn_context_create. data_dir is created if need
+  /// be and holds the database and recordings; models_dir holds the model
+  /// files (named as in models/manifest.json's URLs), data_dir/models if
+  /// NULL.
+  external ffi.Pointer<ffi.Char> data_dir;
+
+  external ffi.Pointer<ffi.Char> models_dir;
+
+  /// Every secret the host keeps for the core, copied by mn_context_create.
+  /// "db_key" must be there: 32 random bytes the host makes the first time
+  /// and saves before calling mn_context_create (so the database can never be
+  /// left with a key nobody stored). MN_E_CRYPTO without it.
+  external ffi.Pointer<mn_secret> secrets;
+
+  @ffi.Size()
+  external int secret_count;
+
+  external ffi.Pointer<
+    ffi.NativeFunction<
+      ffi.Void Function(
+        ffi.Pointer<ffi.Void> user_data,
+        ffi.Pointer<ffi.Char> event_json,
+      )
+    >
+  >
+  on_event;
+
+  external ffi.Pointer<ffi.Void> user_data;
+
+  /// MN_EVENTS_OWNED: each event_json is a copy the host frees with mn_free,
+  /// so it can be read after on_event returns (a Dart NativeCallable.listener
+  /// runs later, on its own isolate). Without it, event_json is only valid
+  /// during the call.
+  @ffi.Uint32()
+  external int flags;
+
+  static ffi.Pointer<mn_config> $allocate(
+    ffi.Allocator $allocator, {
+    required ffi.Pointer<ffi.Char> data_dir,
+    required ffi.Pointer<ffi.Char> models_dir,
+    required ffi.Pointer<mn_secret> secrets,
+    required int secret_count,
+    required ffi.Pointer<
+      ffi.NativeFunction<
+        ffi.Void Function(
+          ffi.Pointer<ffi.Void> user_data,
+          ffi.Pointer<ffi.Char> event_json,
+        )
+      >
+    >
+    on_event,
+    required ffi.Pointer<ffi.Void> user_data,
+    required int flags,
+  }) => $allocator<mn_config>()
+    ..ref.data_dir = data_dir
+    ..ref.models_dir = models_dir
+    ..ref.secrets = secrets
+    ..ref.secret_count = secret_count
+    ..ref.on_event = on_event
+    ..ref.user_data = user_data
+    ..ref.flags = flags;
+}
 
 final class mn_context extends ffi.Opaque {}
+
+/// Secrets the core needs ("db_key", "host.key", "pucks/<device id>.link")
+/// are kept by the host app, in the platform's secure storage. ABI 2: the
+/// host hands all of them over in mn_config, and the core keeps them in
+/// memory (a callback the core's threads could call wouldn't work from Dart,
+/// which can't answer another thread synchronously). When the core creates,
+/// changes or removes one (pairing makes a link key, say), it emits
+/// {"type":"secrets.changed","names":[...]}: names only, never values. The
+/// host then calls mn_call("secrets.get@1", {"name": ...}), which answers
+/// {"name": ..., "value": base64 or null if removed}, and saves it.
+final class mn_secret extends ffi.Struct {
+  external ffi.Pointer<ffi.Char> name;
+
+  external ffi.Pointer<ffi.Uint8> data;
+
+  @ffi.Size()
+  external int len;
+
+  static ffi.Pointer<mn_secret> $allocate(
+    ffi.Allocator $allocator, {
+    required ffi.Pointer<ffi.Char> name,
+    required ffi.Pointer<ffi.Uint8> data,
+    required int len,
+  }) => $allocator<mn_secret>()
+    ..ref.name = name
+    ..ref.data = data
+    ..ref.len = len;
+}

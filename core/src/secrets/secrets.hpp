@@ -3,8 +3,8 @@
 // one link key per paired puck ("link_key/<device_id hex>").
 //
 // Where they live is the host's business:
-// - the app passes get/set callbacks through the C ABI (flutter_secure_storage
-//   on every platform), CallbackSecrets;
+// - the app hands them over through the C ABI (from flutter_secure_storage
+//   on every platform) and saves the ones the core changes: HostSecrets;
 // - the CLI keeps them in the OS keychain (KeychainSecrets, keychain.hpp),
 //   or, with no keychain or with --key, in files under its config directory,
 //   mode 0600 (FileSecrets, the documented headless fallback).
@@ -15,6 +15,8 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -82,22 +84,31 @@ class FileSecrets final : public Secrets {
   std::filesystem::path dir_;
 };
 
-// The C ABI's provider: get returns 0 with *len set, or non-zero (1: not
-// found); set returns 0 or non-zero.
-struct SecretCallbacks {
-  std::function<int(const char *name, std::uint8_t *out, std::size_t cap, std::size_t *len)> get;
-  std::function<int(const char *name, const std::uint8_t *data, std::size_t len)> set;
-};
-
-class CallbackSecrets final : public Secrets {
+// The app's secrets, through the C ABI (micnote.h, ABI 2): all handed over
+// when the context opens and kept here, in memory, so any core thread can
+// read them at once (a Dart host can't answer a call from another thread
+// synchronously). A change is reported by name; the app then reads the
+// value (secrets.get@1) and stores it in the platform's secure storage.
+class HostSecrets final : public Secrets {
  public:
-  explicit CallbackSecrets(SecretCallbacks cb) : cb_(std::move(cb)) {}
+  using Map = std::map<std::string, std::vector<std::byte>, std::less<>>;
+  // on_change runs after each Set or Remove, without the lock held.
+  HostSecrets(Map initial, std::function<void(const std::string &name)> on_change);
+  HostSecrets(const HostSecrets &) = delete;
+  HostSecrets &operator=(const HostSecrets &) = delete;
+  HostSecrets(HostSecrets &&) = delete;
+  HostSecrets &operator=(HostSecrets &&) = delete;
+  ~HostSecrets() override;  // wipes what it holds
+
   std::expected<std::vector<std::byte>, SecretError> Get(std::string_view name) override;
   std::expected<void, SecretError> Set(std::string_view name,
                                        std::span<const std::byte> value) override;
+  std::expected<void, SecretError> Remove(std::string_view name) override;
 
  private:
-  SecretCallbacks cb_;
+  std::mutex mu_;
+  Map secrets_;
+  std::function<void(const std::string &)> on_change_;
 };
 
 }  // namespace micnote::secrets

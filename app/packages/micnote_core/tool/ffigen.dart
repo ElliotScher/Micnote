@@ -24,6 +24,16 @@ void main() {
     visitors: [
       Visitor(
         func: (node) => node.isIncluded = node.originalName.startsWith('mn_'),
+        // The structs the host fills in, with their fields (not opaque).
+        struct: (node) => node.isIncluded = const {
+          'mn_config',
+          'mn_secret',
+        }.contains(node.originalName),
+        // MN_ABI_VERSION, MN_EVENTS_OWNED and the status codes.
+        macroConstant: (node) =>
+            node.isIncluded = node.originalName.startsWith('MN_'),
+        unnamedEnumConstant: (node) =>
+            node.isIncluded = node.originalName.startsWith('MN_'),
       ),
     ],
   ).generate();

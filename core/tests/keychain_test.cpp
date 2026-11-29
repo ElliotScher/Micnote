@@ -17,7 +17,6 @@
 namespace {
 
 namespace fs = std::filesystem;
-using micnote::secrets::CallbackSecrets;
 using micnote::secrets::FileSecrets;
 using micnote::secrets::KeychainSecrets;
 using micnote::secrets::MovedSecret;
@@ -214,9 +213,19 @@ TEST(SecretsRemove, FilesAndCallbacks) {
   // A directory where the file would be can't be removed as one.
   fs::create_directories(dir / "full" / "x");
   EXPECT_EQ(files.Remove("full").error(), SecretError::kIo);
-  // The C ABI's callbacks can't delete.
-  CallbackSecrets cb({.get = {}, .set = {}});
-  EXPECT_EQ(cb.Remove("k").error(), SecretError::kProvider);
+  // A store that can't delete says so (the base class's default).
+  struct NoDelete final : micnote::secrets::Secrets {
+    std::expected<std::vector<std::byte>, SecretError> Get(std::string_view /*name*/) override {
+      return std::unexpected(SecretError::kNotFound);
+    }
+    std::expected<void, SecretError> Set(std::string_view /*name*/,
+                                         std::span<const std::byte> /*value*/) override {
+      return {};
+    }
+  } no_delete;
+  EXPECT_TRUE(no_delete.Set("k", {}));
+  EXPECT_EQ(no_delete.Get("k").error(), SecretError::kNotFound);
+  EXPECT_EQ(no_delete.Remove("k").error(), SecretError::kProvider);
   std::error_code ec;
   fs::remove_all(dir, ec);
 }

@@ -156,13 +156,16 @@ typedef struct mn_context mn_context;
 typedef enum { MN_OK=0, MN_E_INVALID=1, MN_E_IO=2, MN_E_CRYPTO=3, MN_E_NOT_FOUND=4,
                MN_E_BUSY=5, MN_E_DEVICE=6, MN_E_MODEL=7, MN_E_CANCELLED=8, MN_E_INTERNAL=99 } mn_status;
 
+typedef struct { const char* name; const uint8_t* data; size_t len; } mn_secret;
+
 typedef struct {                     /* all strings UTF-8, owned by caller unless noted */
   const char* data_dir;
   const char* models_dir;
-  int  (*get_secret)(void* ud, const char* name, uint8_t* out, size_t cap, size_t* len);
-  int  (*set_secret)(void* ud, const char* name, const uint8_t* data, size_t len);
+  const mn_secret* secrets;          /* every stored secret, db_key included (ABI 2) */
+  size_t secret_count;
   void (*on_event)(void* ud, const char* event_json);   /* called on core threads */
   void* user_data;
+  uint32_t flags;                    /* MN_EVENTS_OWNED: the host frees each event */
 } mn_config;
 
 uint32_t    mn_abi_version(void);
@@ -183,6 +186,8 @@ mn_status   mn_link_rx(mn_context*, uint64_t link_id, const uint8_t* data, size_
 /* tx bytes delivered via on_event {"type":"link_tx","link":id,"b64":...} or a registered tx callback */
 mn_status   mn_link_close(mn_context*, uint64_t link_id, int reason);
 ```
+*Changed 2026-11-29 (ABI 2):* secrets were get/set callbacks the core could call from any thread, which a Dart host can't answer. Now the host hands them all over at open, and the core reports changes by name (`secrets.changed`) for the host to read back (`secrets.get@1`) and save. See stage 4 §4.1. `micnote.h` is the reference.
+
 - **Why one generic `mn_call` instead of many functions?** It keeps the FFI surface tiny and stable, while methods change freely through JSON. Methods are versioned, e.g. `recordings.list@1`.
 - **Methods in this stage:**
   - `devices.list`, `devices.status`;

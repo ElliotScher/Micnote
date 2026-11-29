@@ -1,6 +1,8 @@
 #include "api/context.hpp"
 
 #include <array>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <map>
@@ -24,6 +26,25 @@ namespace fs = std::filesystem;
 // GCOVR_EXCL_BR_START: the error makers and JSON builders below run in
 // context_test; their uncovered branches are gcc's exception cleanup for the
 // string and nlohmann::json temporaries.
+// One event to the host: a malloc'd copy for it to free with mn_free when it
+// asked to own them, else a pointer valid during the call.
+void Deliver(mn_event_fn on_event, void *user_data, bool owned, const std::string &event) {
+  if (on_event == nullptr) {
+    return;
+  }
+  if (!owned) {
+    on_event(user_data, event.c_str());
+    return;
+  }
+  auto *copy =
+      static_cast<char *>(std::malloc(event.size() + 1));  // NOLINT(cppcoreguidelines-no-malloc)
+  if (copy == nullptr) {  // GCOVR_EXCL_BR_LINE: malloc failing can't be arranged in a test
+    return;               // GCOVR_EXCL_LINE
+  }
+  std::memcpy(copy, event.c_str(), event.size() + 1);
+  on_event(user_data, copy);
+}
+
 ApiError Invalid(std::string message) {
   return ApiError{.status = MN_E_INVALID, .code = "invalid_params", .message = std::move(message)};
 }
@@ -441,6 +462,40 @@ std::expected<json, ApiError> ModelsSelect(Context &ctx, store::Db &db, const js
 // GCOVR_EXCL_BR_STOP
 
 // GCOVR_EXCL_BR_START: as above.
+std::string Base64(std::span<const std::byte> data) {
+  constexpr std::string_view kChars =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  for (std::size_t i = 0; i < data.size(); i += 3) {
+    const std::size_t n = std::min<std::size_t>(3, data.size() - i);
+    std::uint32_t v = 0;
+    for (std::size_t k = 0; k < 3; ++k) {
+      v = (v << 8U) | (k < n ? std::to_integer<std::uint32_t>(data[i + k]) : 0U);
+    }
+    for (std::size_t k = 0; k < 4; ++k) {
+      out += k <= n ? kChars[(v >> (18U - (6U * k))) & 0x3FU] : '=';
+    }
+  }
+  return out;
+}  // GCOVR_EXCL_LINE: gcc's exception cleanup
+
+// A secret's value, for the host to save after secrets.changed.
+std::expected<json, ApiError> SecretsGet(Context &ctx, store::Db & /*db*/, const json &p) {
+  const auto name = p.find("name");
+  if (name == p.end() || !name->is_string()) {
+    return std::unexpected(Invalid(R"("name" must be a secret's name)"));
+  }
+  const auto value = ctx.secrets().Get(name->get<std::string>());
+  if (!value && value.error() == secrets::SecretError::kBadName) {
+    return std::unexpected(Invalid("no such secret name"));
+  }
+  if (!value && value.error() != secrets::SecretError::kNotFound) {
+    return std::unexpected(
+        ApiError{.status = MN_E_CRYPTO, .code = "secret", .message = "can't read it"});
+  }
+  return json{{"name", *name}, {"value", value ? json(Base64(*value)) : json(nullptr)}};
+}
+
 std::expected<json, ApiError> RegisterConnector(Context &ctx, store::Db & /*db*/, const json &p) {
   const auto def = p.find("definition");
   if (def == p.end() || !def->is_object()) {
@@ -517,6 +572,7 @@ const std::map<std::string, Handler, std::less<>> &Methods() {
       {"planner.cloud_preview@1", CloudPreview},
 #endif
       {"planner.register_connector@1", RegisterConnector},
+      {"secrets.get@1", SecretsGet},
   };
   // GCOVR_EXCL_BR_STOP
   return kMethods;
@@ -707,18 +763,38 @@ mn_status Context::Cancel(std::uint64_t job) {
 }
 
 std::expected<std::unique_ptr<Context>, ApiError> Context::Open(const mn_config &config) {
-  if (config.data_dir == nullptr || config.get_secret == nullptr || config.set_secret == nullptr) {
-    return std::unexpected(Invalid("data_dir, get_secret and set_secret are required"));
+  if (config.data_dir == nullptr || (config.secrets == nullptr && config.secret_count != 0)) {
+    return std::unexpected(Invalid("data_dir is required, and secrets when secret_count isn't 0"));
   }
+  secrets::HostSecrets::Map held;
+  for (std::size_t i = 0; i < config.secret_count; ++i) {
+    const mn_secret &s =
+        config.secrets[i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    if (s.name == nullptr || !secrets::ValidName(s.name) || (s.data == nullptr && s.len != 0)) {
+      return std::unexpected(Invalid("every secret needs a valid name, and data for its length"));
+    }
+    const auto *b = reinterpret_cast<const std::byte *>(s.data);
+    held[s.name] = std::vector<std::byte>(
+        b, b + s.len);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+  }
+  // The database key must come from the host, already saved: a key the core
+  // made could be lost before the host stored it, and the database with it.
+  const auto key = held.find(secrets::kDbKey);
+  if (key == held.end() || key->second.size() != store::kDbKeySize) {
+    return std::unexpected(ApiError{
+        .status = MN_E_CRYPTO,
+        .code = "no_db_key",
+        .message = "secrets must hold db_key: 32 random bytes the host saves before opening"});
+  }
+  mn_event_fn on_event = config.on_event;
   void *ud = config.user_data;
-  mn_get_secret_fn get = config.get_secret;
-  mn_set_secret_fn set = config.set_secret;
-  auto secrets = std::make_unique<secrets::CallbackSecrets>(secrets::SecretCallbacks{
-      .get = [get, ud](const char *name, std::uint8_t *out, std::size_t cap,
-                       std::size_t *len) { return get(ud, name, out, cap, len); },
-      .set = [set, ud](const char *name, const std::uint8_t *data,
-                       std::size_t len) { return set(ud, name, data, len); }});
+  const bool owned = (config.flags & MN_EVENTS_OWNED) != 0;
+  auto secrets = std::make_unique<secrets::HostSecrets>(
+      std::move(held), [on_event, ud, owned](const std::string &name) {
+        Deliver(on_event, ud, owned, json{{"type", "secrets.changed"}, {"names", {name}}}.dump());
+      });
   ContextOptions options;
+  options.events_owned = owned;
   if (config.models_dir != nullptr) {
     options.models_dir = fs::path(reinterpret_cast<const char8_t *>(config.models_dir));
   }
@@ -766,9 +842,7 @@ std::expected<std::unique_ptr<Context>, ApiError> Context::Open(
 }
 
 void Context::Emit(const std::string &event_json) const {
-  if (on_event_ != nullptr) {
-    on_event_(user_data_, event_json.c_str());
-  }
+  Deliver(on_event_, user_data_, options_.events_owned, event_json);
 }
 
 namespace {

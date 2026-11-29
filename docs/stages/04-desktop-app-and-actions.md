@@ -46,8 +46,8 @@ app/test/, app/integration_test/
 ### 4.1 App architecture
 - **State management:** Riverpod (code generation). Immutable models with `freezed`/`json_serializable`, generated from the core's JSON method schemas where practical.
 - **FFI threading:** core calls go through `MicnoteCore`, which runs `mn_call` on a background isolate (`Isolate.run`) so the UI isolate never blocks.
-  - Core events arrive on core threads. They are delivered with `NativeCallable.listener` (async callbacks, safe from any thread) into a `StreamController<CoreEvent>`.
-  - The secret-provider callbacks need synchronous answers, so they use `NativeCallable.isolateLocal` with a pre-loaded in-memory cache that is filled from `flutter_secure_storage` before `mn_context_create`. *Verify* the `NativeCallable` threading semantics against the Dart version in use.
+  - Core events arrive on core threads. They are delivered with `NativeCallable.listener` (async callbacks, safe from any thread) into a `StreamController<CoreEvent>`. *Verified 2026-11-29:* a listener runs later, so it gets each event as a copy it frees (`MN_EVENTS_OWNED` in `mn_config.flags`); the pointer the core passes is otherwise gone by then.
+  - ~~The secret-provider callbacks need synchronous answers, so they use `NativeCallable.isolateLocal`~~ *Changed 2026-11-29 (ABI 2):* that couldn't work. An `isolateLocal` callable aborts the process when called from another thread, and the core reads secrets on its job threads (a sync needs the puck's link key); `isolateGroupBound` is experimental, and `flutter_secure_storage` is asynchronous anyway. So the app hands the core every secret in `mn_config.secrets` when it opens, and the core keeps them in memory. When the core changes one (pairing), it emits `secrets.changed` with names only; the app reads the value with `secrets.get@1` and saves it. The app makes the database key itself (32 random bytes) and saves it before the first open, so a crash can't leave the database with a key nobody stored.
 - **Navigation:** `go_router`. Deep links `micnote://action/<id>` are used by notifications in stage 5.
 - **Design:** Material 3 with adaptive layouts. Desktop gets a three-pane layout (list / transcript / action); mobile gets a stacked layout.
 
@@ -175,9 +175,9 @@ abstract interface class Connector {
 
 ## 5. Task breakdown
 **PR 1: foundation**
-- [ ] M: `MicnoteCore` wrapper (isolate calls, event stream, secret provider)
-- [ ] M: Riverpod setup, router, theming, three-pane layout
-- [ ] M: onboarding + settings skeleton
+- [x] M: `MicnoteCore` wrapper (isolate calls, event stream, secret provider). *Note:* `app/packages/micnote_core/lib/src/core.dart`: `open` (with a `SecretStore`; makes and saves the database key the first time), `call`, `submit`, `cancel`, `close`, and `events`. Calls run on a background isolate. It needed ABI 2 (see §4.1): secrets handed over at open, and owned event copies. `dart test` runs it against the real library: calls and errors, events from a job's thread, reopening, a wrong key. Saving a secret the core changed is tested in C++ and runs for real once pairing exists (PR 2). The bindings now include `mn_config`, `mn_secret` and the `MN_` constants
+- [x] M: Riverpod setup, router, theming, three-pane layout. *Note:* `app/lib/{app,router}.dart`, `state/providers.dart`, `features/shell/`, `features/inbox/inbox_panes.dart`. Riverpod 3 *without* code generation for now: a handful of providers doesn't need it. The core is behind a `CoreClient` interface, so widget tests use a fake. Opening the core isn't retried automatically, which Riverpod 3 does by default: a keychain that refuses mustn't be asked over and over, and "Try again" is the user's. Three panes from 1100 px wide (recordings / what was said / actions), two from 700, one below. The inbox reads real data (recordings, transcripts, drafts) and refreshes on the core's events; editing comes with PR 3. Built and run on Linux; `flutter_secure_storage` needs libsecret there, and a keyring service at run time (without one the start screen explains it). macOS will need the keychain entitlement (PR 7)
+- [x] M: onboarding + settings skeleton. *Note:* `features/onboarding/onboarding_page.dart` (three steps: what Micnote does, that it all stays on the device, the models chosen for it and whether they're downloaded) and `features/settings/` (models, privacy, about). Downloading models in the app is stage 5b's; until then the models step says where each file goes and copies its address. The setting `app.onboarded` records that it's been seen
 
 **PR 2: devices and inbox**
 - [ ] M: pairing wizard with SAS + status screen

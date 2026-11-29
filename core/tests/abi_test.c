@@ -7,42 +7,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* A host's secure storage: one slot is enough for db_key. */
-struct store {
-  char name[64];
-  uint8_t value[64];
-  size_t len;
-  int fail_get;
-};
-
-static int get_secret(void *ud, const char *name, uint8_t *out, size_t cap, size_t *len) {
-  struct store *s = ud;
-  if (s->fail_get) {
-    return 7;
-  }
-  if (strcmp(s->name, name) != 0) {
-    return 1;
-  }
-  if (s->len > cap) {
-    return 2;
-  }
-  memcpy(out, s->value, s->len);
-  *len = s->len;
-  return 0;
-}
-
-static int set_secret(void *ud, const char *name, const uint8_t *data, size_t len) {
-  struct store *s = ud;
-  const size_t n = strlen(name);
-  if (n >= sizeof(s->name) || len > sizeof(s->value)) {
-    return 1;
-  }
-  memcpy(s->name, name, n + 1); /* not strcpy: MSVC deprecates it (C4996) */
-  memcpy(s->value, data, len);
-  s->len = len;
-  return 0;
-}
-
 static int events;
 static void on_event(void *ud, const char *json) {
   (void)ud;
@@ -60,14 +24,20 @@ static void on_event(void *ud, const char *json) {
   } while (0)
 
 int mn_abi_c_test(const char *data_dir, char *msg, size_t cap) {
-  struct store s;
+  /* What the host keeps in secure storage: the database key it made. */
+  uint8_t db_key[32];
+  mn_secret secrets[2];
   mn_config config;
   mn_context *ctx = NULL;
   char *out = NULL;
+  size_t i;
 
-  memset(&s, 0, sizeof(s));
+  for (i = 0; i < sizeof(db_key); ++i) {
+    db_key[i] = (uint8_t)i;
+  }
   memset(&config, 0, sizeof(config));
   CHECK(mn_abi_version() == MN_ABI_VERSION);
+  CHECK(MN_ABI_VERSION == 2);
   CHECK(strlen(mn_version()) >= 5);
 
   /* Bad arguments. */
@@ -76,12 +46,26 @@ int mn_abi_c_test(const char *data_dir, char *msg, size_t cap) {
   CHECK(mn_context_create(&config, &ctx) == MN_E_INVALID && ctx == NULL);
 
   config.data_dir = data_dir;
-  config.get_secret = get_secret;
-  config.set_secret = set_secret;
   config.on_event = on_event;
-  config.user_data = &s;
+  /* No db_key: the host must make and save one first. */
+  CHECK(mn_context_create(&config, &ctx) == MN_E_CRYPTO && ctx == NULL);
+  secrets[0].name = "db_key";
+  secrets[0].data = db_key;
+  secrets[0].len = sizeof(db_key);
+  secrets[1].name = "host.key";
+  secrets[1].data = (const uint8_t *)"\x01\x02";
+  secrets[1].len = 2;
+  config.secrets = secrets;
+  config.secret_count = 2;
   CHECK(mn_context_create(&config, &ctx) == MN_OK && ctx != NULL);
-  CHECK(strcmp(s.name, "db_key") == 0 && s.len == 32);
+
+  /* The host reads back what it would save. */
+  CHECK(mn_call(ctx, "secrets.get@1", "{\"name\":\"host.key\"}", &out) == MN_OK);
+  CHECK(strstr(out, "\"value\":\"AQI=\"") != NULL);
+  mn_free(out);
+  CHECK(mn_call(ctx, "secrets.get@1", "{\"name\":\"pucks/x.link\"}", &out) == MN_OK);
+  CHECK(strstr(out, "\"value\":null") != NULL);
+  mn_free(out);
 
   CHECK(mn_call(ctx, "recordings.list@1", NULL, &out) == MN_OK);
   CHECK(strcmp(out, "{\"recordings\":[]}") == 0);
@@ -145,11 +129,13 @@ int mn_abi_c_test(const char *data_dir, char *msg, size_t cap) {
   mn_context_destroy(ctx);
 
   /* Another key for the same database: refused as a crypto error. */
-  s.value[0] ^= 1U;
+  db_key[0] ^= 1U;
   CHECK(mn_context_create(&config, &ctx) == MN_E_CRYPTO && ctx == NULL);
-  /* The host's storage failing. */
-  s.fail_get = 1;
+  /* A key of the wrong size, a secret without a name. */
+  secrets[0].len = 16;
   CHECK(mn_context_create(&config, &ctx) == MN_E_CRYPTO && ctx == NULL);
+  secrets[1].name = NULL;
+  CHECK(mn_context_create(&config, &ctx) == MN_E_INVALID && ctx == NULL);
   (void)events;
   return 0;
 }

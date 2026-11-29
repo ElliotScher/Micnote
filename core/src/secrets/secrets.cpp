@@ -126,35 +126,61 @@ std::expected<void, SecretError> FileSecrets::Remove(std::string_view name) {
   return {};
 }
 
-// ---- callbacks -----------------------------------------------------------------
+// ---- the host's -------------------------------------------------------------
 
-std::expected<std::vector<std::byte>, SecretError> CallbackSecrets::Get(std::string_view name) {
-  if (!ValidName(name)) {
-    return std::unexpected(SecretError::kBadName);
+HostSecrets::HostSecrets(Map initial, std::function<void(const std::string &)> on_change)
+    : secrets_(std::move(initial)), on_change_(std::move(on_change)) {}
+
+HostSecrets::~HostSecrets() {
+  for (auto &[name, value] : secrets_) {
+    crypto::Wipe(value);
   }
-  const std::string n(name);
-  std::vector<std::byte> out(kMaxSecret);
-  std::size_t len = 0;
-  const int rc = cb_.get(n.c_str(), reinterpret_cast<std::uint8_t *>(out.data()), out.size(), &len);
-  if (rc == 1) {
-    return std::unexpected(SecretError::kNotFound);
-  }
-  if (rc != 0 || len > out.size()) {
-    crypto::Wipe(out);
-    return std::unexpected(SecretError::kProvider);
-  }
-  out.resize(len);
-  return out;
 }
 
-std::expected<void, SecretError> CallbackSecrets::Set(std::string_view name,
-                                                      std::span<const std::byte> value) {
+std::expected<std::vector<std::byte>, SecretError> HostSecrets::Get(std::string_view name) {
   if (!ValidName(name)) {
     return std::unexpected(SecretError::kBadName);
   }
-  const std::string n(name);
-  if (cb_.set(n.c_str(), reinterpret_cast<const std::uint8_t *>(value.data()), value.size()) != 0) {
-    return std::unexpected(SecretError::kProvider);
+  const std::scoped_lock lock(mu_);
+  const auto it = secrets_.find(name);
+  if (it == secrets_.end()) {
+    return std::unexpected(SecretError::kNotFound);
+  }
+  return it->second;
+}
+
+std::expected<void, SecretError> HostSecrets::Set(std::string_view name,
+                                                  std::span<const std::byte> value) {
+  if (!ValidName(name)) {
+    return std::unexpected(SecretError::kBadName);
+  }
+  {
+    const std::scoped_lock lock(mu_);
+    auto &slot = secrets_[std::string(name)];
+    crypto::Wipe(slot);
+    slot.assign(value.begin(), value.end());
+  }
+  if (on_change_) {
+    on_change_(std::string(name));
+  }
+  return {};
+}
+
+std::expected<void, SecretError> HostSecrets::Remove(std::string_view name) {
+  if (!ValidName(name)) {
+    return std::unexpected(SecretError::kBadName);
+  }
+  bool removed = false;
+  {
+    const std::scoped_lock lock(mu_);
+    if (const auto it = secrets_.find(name); it != secrets_.end()) {
+      crypto::Wipe(it->second);
+      secrets_.erase(it);
+      removed = true;
+    }
+  }
+  if (removed && on_change_) {
+    on_change_(std::string(name));
   }
   return {};
 }

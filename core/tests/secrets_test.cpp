@@ -17,10 +17,9 @@
 namespace {
 
 namespace fs = std::filesystem;
-using micnote::secrets::CallbackSecrets;
 using micnote::secrets::FileSecrets;
 using micnote::secrets::GetOrCreate;
-using micnote::secrets::SecretCallbacks;
+using micnote::secrets::HostSecrets;
 using micnote::secrets::SecretError;
 using micnote::secrets::ValidName;
 
@@ -113,44 +112,31 @@ TEST_F(SecretsTest, GetOrCreateMakesItOnceAndChecksItsSize) {
   EXPECT_EQ(GetOrCreate(s, "blocker/key", 32).error(), SecretError::kIo);
 }
 
-TEST(CallbackSecrets, UsesTheHostsStore) {
-  std::map<std::string, std::vector<std::byte>> store;
-  int fail = 0;
-  CallbackSecrets s(SecretCallbacks{
-      .get = [&](const char *name, std::uint8_t *out, std::size_t cap, std::size_t *len) -> int {
-        if (fail != 0) {
-          *len = cap + 1;
-          return fail == 2 ? 0 : 5;
-        }
-        const auto it = store.find(name);
-        if (it == store.end()) {
-          return 1;
-        }
-        std::memcpy(out, it->second.data(), it->second.size());
-        *len = it->second.size();
-        return 0;
-      },
-      .set = [&](const char *name, const std::uint8_t *data, std::size_t len) -> int {
-        if (fail != 0) {
-          return 3;
-        }
-        const auto *b = reinterpret_cast<const std::byte *>(data);
-        store[name] = std::vector<std::byte>(b, b + len);
-        return 0;
-      }});
-  EXPECT_EQ(s.Get("db_key").error(), SecretError::kNotFound);
-  const auto key = GetOrCreate(s, "db_key", 32).value();
-  EXPECT_EQ(store.at("db_key"), key);
-  EXPECT_EQ(s.Get("db_key").value(), key);
-  EXPECT_EQ(s.Get("..").error(), SecretError::kBadName);
-  EXPECT_EQ(s.Set("..", key).error(), SecretError::kBadName);
-
-  fail = 1;  // the host says no
-  EXPECT_EQ(s.Get("db_key").error(), SecretError::kProvider);
-  EXPECT_EQ(s.Set("db_key", key).error(), SecretError::kProvider);
-  EXPECT_EQ(GetOrCreate(s, "other", 32).error(), SecretError::kProvider);
-  fail = 2;  // "success", with a length past the buffer
-  EXPECT_EQ(s.Get("db_key").error(), SecretError::kProvider);
+TEST(HostSecrets, HeldInMemoryAndChangesReported) {
+  const std::vector<std::byte> one = {std::byte{1}};
+  std::vector<std::string> changed;
+  HostSecrets s({{"db_key", one}}, [&](const std::string &name) { changed.push_back(name); });
+  EXPECT_EQ(s.Get("db_key").value(), one);
+  EXPECT_EQ(s.Get("host.key").error(), SecretError::kNotFound);
+  // Made on first use, and reported by name.
+  const auto key = GetOrCreate(s, "host.key", 32).value();
+  EXPECT_EQ(s.Get("host.key").value(), key);
+  EXPECT_EQ(changed, std::vector<std::string>{"host.key"});
+  ASSERT_TRUE(s.Set("host.key", one));
+  EXPECT_EQ(s.Get("host.key").value(), one) << "replaced";
+  ASSERT_TRUE(s.Remove("host.key"));
+  EXPECT_EQ(s.Get("host.key").error(), SecretError::kNotFound);
+  ASSERT_TRUE(s.Remove("host.key")) << "already gone is fine, and not reported";
+  EXPECT_EQ(changed, (std::vector<std::string>{"host.key", "host.key", "host.key"}));
+  for (const char *bad : {"..", "a/../b", ""}) {
+    EXPECT_EQ(s.Get(bad).error(), SecretError::kBadName) << bad;
+    EXPECT_EQ(s.Set(bad, one).error(), SecretError::kBadName) << bad;
+    EXPECT_EQ(s.Remove(bad).error(), SecretError::kBadName) << bad;
+  }
+  // Without a listener, changes still apply.
+  HostSecrets quiet({}, {});
+  ASSERT_TRUE(quiet.Set("k", one));
+  ASSERT_TRUE(quiet.Remove("k"));
 }
 
 }  // namespace

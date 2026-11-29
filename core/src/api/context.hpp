@@ -65,6 +65,8 @@ struct ContextOptions {
   std::string manifest_json;
   // The device models are chosen for: this machine when unset.
   std::optional<models::Device> device;
+  // Each event a malloc'd copy the callback frees (MN_EVENTS_OWNED).
+  bool events_owned = false;
   // False for read-only users (micnote-cli db): the store opens, but queued
   // jobs stay queued instead of running (a leftover sync would open a port).
   bool run_jobs = true;
@@ -121,6 +123,7 @@ class Context {
 #endif
   [[nodiscard]] HostLookups &lookups() { return *lookups_; }
   [[nodiscard]] planner::LiveRegistry &schemas() { return schemas_; }
+  [[nodiscard]] secrets::Secrets &secrets() { return *secrets_; }
   void Emit(const std::string &event_json) const;
 
  private:

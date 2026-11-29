@@ -180,6 +180,7 @@ add_library(micnote_impl STATIC
   $<$<BOOL:${WIN32}>:src/crypto/threading_win32.cpp>
   src/jobs/queue.cpp
   src/jobs/sync_job.cpp
+  src/jobs/pair_job.cpp
   src/jobs/transcribe_job.cpp
   src/jobs/plan_job.cpp)
 add_library(micnote::impl ALIAS micnote_impl)

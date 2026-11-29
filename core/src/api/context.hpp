@@ -21,6 +21,7 @@
 #if defined(MICNOTE_HAVE_CLOUD)
 #include "jobs/cloud_job.hpp"
 #endif
+#include "jobs/pair_job.hpp"
 #include "jobs/plan_job.hpp"
 #include "jobs/queue.hpp"
 #include "jobs/sync_job.hpp"
@@ -59,6 +60,8 @@ struct ContextOptions {
   // Unix ms; the system clock when empty.
   std::function<std::int64_t()> now;
   std::chrono::milliseconds link_timeout = std::chrono::seconds(5);
+  // How long pairing waits for the puck's button.
+  std::chrono::milliseconds pair_confirm_wait = std::chrono::seconds(60);
   // Where model files live; data_dir/models when empty.
   std::filesystem::path models_dir;
   // The models this context offers: the built-in manifest when empty.
@@ -106,6 +109,7 @@ class Context {
     std::string error_json;  // set when status != MN_OK
   };
   // Queues a job: "sync.run@1" {usb}, "transcribe.run@1" or
+  // "devices.pair@1" {usb, name?},
   // "planner.plan@1" {recording}, "planner.redraft@1" {action, instruction},
   // "planner.cloud_draft@1" {item, preview_hash}.
   Submitted Submit(std::string_view method, std::string_view params_json);
@@ -144,6 +148,7 @@ class Context {
   void *user_data_;
   ContextOptions options_;
   jobs::SyncDeps sync_deps_;
+  jobs::PairDeps pair_deps_;
   jobs::TranscribeDeps transcribe_deps_;
   // The built-in definitions always load (planner_schema_test.cpp).
   planner::LiveRegistry schemas_{

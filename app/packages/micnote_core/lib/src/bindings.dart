@@ -13,7 +13,10 @@ external int mn_abi_version();
 
 /// Calls `method` with `params_json` (NULL means {}). *result_json receives a
 /// JSON object to free with mn_free: the result on MN_OK, or
-/// {"error":{"code":"...","message":"..."}} otherwise.
+/// {"error":{"code":"...","message":"..."}} otherwise. Among the methods:
+/// "recordings.audio@1" {"recording": ID} -> {path, duration_ms}, the audio
+/// decrypted to a temporary .opus in data_dir/playback, for playing: one at a
+/// time, and the folder is emptied when the context opens and closes.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<mn_context>,
@@ -57,6 +60,8 @@ external void mn_free(ffi.Pointer<ffi.Void> p);
 
 /// Queues a long-running job and returns at once with its id in *job_id:
 /// "sync.run@1"        {"usb": PORT}      sync the puck on that port
+/// "devices.pair@1"    {"usb": PORT, "name": ...}  pair with a puck in its pairing
+/// window (events pairing.sas, device.paired)
 /// "transcribe.run@1"  {"recording": ID}  (builds with a speech engine)
 /// "planner.plan@1"    {"recording": ID}  (hosts with a language model)
 /// Progress and the outcome arrive as events: job.progress, job.done,

@@ -29,6 +29,11 @@ class HomeShell extends ConsumerWidget {
             : null,
         actions: [
           IconButton(
+            tooltip: 'Pucks',
+            icon: const Icon(Icons.radio_button_checked),
+            onPressed: () => context.go(Routes.devices),
+          ),
+          IconButton(
             tooltip: 'Settings',
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => context.go(Routes.settings),

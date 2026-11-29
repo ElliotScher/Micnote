@@ -5,14 +5,109 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/providers.dart';
+import 'player.dart';
 
 String _clock(int ms) {
   final s = ms ~/ 1000;
   return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 }
 
-class RecordingList extends ConsumerWidget {
+/// The recordings, with a search box over what was said in them.
+class RecordingList extends ConsumerStatefulWidget {
   const RecordingList({super.key});
+
+  @override
+  ConsumerState<RecordingList> createState() => _RecordingListState();
+}
+
+class _RecordingListState extends ConsumerState<RecordingList> {
+  // Starts from the search kept in the app, so it survives the layout
+  // switching between one pane and three.
+  late final _text = TextEditingController(text: ref.read(searchTextProvider));
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final searching = ref.watch(searchTextProvider).trim().isNotEmpty;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+          child: SearchBar(
+            controller: _text,
+            hintText: 'Search what was said',
+            leading: const Icon(Icons.search),
+            elevation: const WidgetStatePropertyAll(0),
+            trailing: [
+              if (searching)
+                IconButton(
+                  tooltip: 'Clear',
+                  icon: const Icon(Icons.close),
+                  onPressed: () {
+                    _text.clear();
+                    ref.read(searchTextProvider.notifier).set('');
+                  },
+                ),
+            ],
+            onChanged: (t) => ref.read(searchTextProvider.notifier).set(t),
+          ),
+        ),
+        Expanded(
+          child: searching ? const _SearchResults() : const _Recordings(),
+        ),
+      ],
+    );
+  }
+}
+
+class _SearchResults extends ConsumerWidget {
+  const _SearchResults();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = ref.watch(selectedRecordingProvider);
+    return ref
+        .watch(searchResultsProvider)
+        .when(
+          // Keep showing the last results while the next arrive.
+          skipLoadingOnReload: true,
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => Center(child: Text("Couldn't search: $e")),
+          data: (hits) => hits.isEmpty
+              ? const _Empty(icon: Icons.search_off, text: 'Nothing found.')
+              : ListView.builder(
+                  itemCount: hits.length,
+                  itemBuilder: (context, i) {
+                    final h = hits[i];
+                    final id = h['recording'] as int;
+                    return ListTile(
+                      selected: id == selected,
+                      leading: const Icon(Icons.format_quote),
+                      title: Text(
+                        '${h['text']}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        'Recording $id, at ${_clock(h['start_ms'] as int)}',
+                      ),
+                      onTap: () => ref
+                          .read(selectedRecordingProvider.notifier)
+                          .select(id),
+                    );
+                  },
+                ),
+        );
+  }
+}
+
+class _Recordings extends ConsumerWidget {
+  const _Recordings();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -68,6 +163,16 @@ class TranscriptPane extends ConsumerWidget {
         text: 'Pick a recording to read what was said.',
       );
     }
+    return Column(
+      children: [
+        PlayerBar(key: ValueKey(id), recording: id),
+        const Divider(height: 1),
+        Expanded(child: _transcript(context, ref, id)),
+      ],
+    );
+  }
+
+  Widget _transcript(BuildContext context, WidgetRef ref, int id) {
     return ref
         .watch(transcriptProvider(id))
         .when(

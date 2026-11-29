@@ -32,6 +32,7 @@
 #if defined(MICNOTE_HAVE_CLOUD)
 #include "jobs/cloud_job.hpp"
 #endif
+#include "jobs/pair_job.hpp"
 #include "jobs/queue.hpp"
 #include "jobs/sync_job.hpp"
 #include "jobs/transcribe_job.hpp"
@@ -767,6 +768,152 @@ TEST_F(TranscribeTest, StoreFailuresAreRetryable) {
       }
     }
   }
+}
+
+// ---- the pairing job ---------------------------------------------------------------
+
+// A host that has never paired: no host key, and the puck doesn't know it.
+class PairJobTest : public SyncTest {
+ public:
+  PairJobTest() {
+    EXPECT_TRUE(secrets_.Remove(micnote::secrets::kHostKey));
+    EXPECT_TRUE(secrets_.Remove(micnote::secrets::LinkKeyName("0102030405060708")));
+    puck_.pairing = true;
+    pdeps_ = jobs::PairDeps{.secrets = &secrets_,
+                            .open = deps_.open,
+                            .timeout = std::chrono::milliseconds(20),
+                            .confirm_wait = std::chrono::milliseconds(200)};
+  }
+
+ protected:
+  JobResult Pair(const std::string &params = R"({"usb":"fake","name":"laptop"})") {
+    st::Job job;
+    job.id = 9;
+    job.kind = "pair";
+    job.params_json = params;
+    const std::atomic<bool> flag{false};
+    jobs::JobContext ctx(job, access_, Emitter(), flag, Clock());
+    return jobs::RunPair(ctx, pdeps_);
+  }
+
+  // NOLINTNEXTLINE(cppcoreguidelines-non-private-member-variables-in-classes): fixture state
+  jobs::PairDeps pdeps_;
+};
+
+TEST_F(PairJobTest, PairsAFreshHost) {
+  const std::size_t hosts_before = puck_.hosts.size();
+  ASSERT_TRUE(Pair()) << Pair().error().message;
+  // The host key was made, and the puck now knows this host by name.
+  const auto host = secrets_.Get(micnote::secrets::kHostKey);
+  ASSERT_TRUE(host);
+  EXPECT_EQ(host->size(), 32U);
+  ASSERT_EQ(puck_.hosts.size(), hosts_before + 1);
+  bool named = false;
+  for (const auto &[id, h] : puck_.hosts) {
+    named = named || h.name == "laptop";
+  }
+  EXPECT_TRUE(named);
+  // The colours were shown, then the puck recorded.
+  const json sas = WaitFor("pairing.sas");
+  EXPECT_EQ(sas["job"], 9);
+  EXPECT_EQ(sas["device_id"], "0102030405060708");
+  EXPECT_EQ(sas["colours"].size(), 4U);
+  const json paired = WaitFor("device.paired");
+  EXPECT_EQ(paired["device_id"], "0102030405060708");
+  access_([&](st::Db &d) {
+    const auto devices = st::ListDevices(d).value();
+    ASSERT_EQ(devices.size(), 1U);
+    EXPECT_EQ(devices[0].name, "Puck 0708");
+    EXPECT_TRUE(devices[0].host_slot.has_value());
+    EXPECT_EQ(devices[0].fw_version, "0.1.0");
+  });
+  // The link key is the puck's: a sync with it works.
+  ASSERT_TRUE(Run()) << Run().error().message;
+  // Paired again (a new window): the same host key, and the name it has kept.
+  access_([&](st::Db &d) { ASSERT_TRUE(d.Exec("UPDATE devices SET name = 'Desk puck'")); });
+  ASSERT_TRUE(Pair(R"({"usb":"fake"})"));
+  EXPECT_EQ(secrets_.Get(micnote::secrets::kHostKey).value(), host.value());
+  access_([&](st::Db &d) { EXPECT_EQ(st::ListDevices(d)->at(0).name, "Desk puck"); });
+}
+
+TEST_F(PairJobTest, Refusals) {
+  for (const char *bad : {"nonsense", "{}", R"({"usb":3})"}) {
+    EXPECT_TRUE(Pair(bad).error().message.contains("needs")) << bad;
+  }
+  EXPECT_TRUE(Pair(R"({"usb":"nowhere"})").error().message.contains("plugged in"));
+  puck_.pairing = false;
+  EXPECT_TRUE(Pair().error().message.contains("pairing mode"));
+  puck_.pairing = true;
+  puck_.low_order_device_key = true;
+  EXPECT_TRUE(Pair().error().message.contains("invalid key"));
+  EXPECT_TRUE(puck_.pair_cancelled) << "and the puck was told";
+  puck_.error_on = micnote_v1_Frame_pair_confirm_tag;  // and when it can't be told
+  EXPECT_TRUE(Pair().error().message.contains("drop the pairing itself"));
+  puck_.error_on.reset();
+  puck_.low_order_device_key = false;
+  puck_.press_button = false;
+  EXPECT_TRUE(Pair().error().message.contains("press its button"));
+  puck_.press_button = true;
+  puck_.fail_sends = true;
+  EXPECT_TRUE(Pair().error().message.contains("Hello failed"));
+  puck_.fail_sends = false;
+  // Known to the puck, but its window is closed: refused at PairBegin.
+  ASSERT_TRUE(Pair());
+  puck_.pairing = false;
+  EXPECT_TRUE(Pair().error().message.contains("pairing mode"));
+  puck_.pairing = true;
+  // A puck with four hosts already.
+  for (std::uint8_t i = 0; i < 4; ++i) {
+    puck_.hosts[std::array<std::byte, 8>{std::byte{0xEE}, std::byte{i}}] = {};
+  }
+  ASSERT_TRUE(secrets_.Remove(micnote::secrets::kHostKey));  // a new host, again
+  EXPECT_TRUE(Pair().error().message.contains("PairBegin failed (device error"));
+  // A host key of the wrong size can't be used.
+  ASSERT_TRUE(secrets_.Set(micnote::secrets::kHostKey, std::vector<std::byte>(5)));
+  EXPECT_TRUE(Pair().error().message.contains("host's key"));
+}
+
+TEST_F(PairJobTest, WhenTheKeyOrThePuckCantBeKept) {
+  // A store that won't keep the link key.
+  struct NoLinks final : micnote::secrets::Secrets {
+    explicit NoLinks(micnote::secrets::Secrets &inner) : inner_(inner) {}
+    std::expected<std::vector<std::byte>, micnote::secrets::SecretError> Get(
+        std::string_view name) override {
+      return inner_.Get(name);
+    }
+    std::expected<void, micnote::secrets::SecretError> Set(
+        std::string_view name, std::span<const std::byte> value) override {
+      if (name.starts_with("pucks/")) {
+        return std::unexpected(micnote::secrets::SecretError::kIo);
+      }
+      return inner_.Set(name, value);
+    }
+    micnote::secrets::Secrets &inner_;
+  } no_links(secrets_);
+  pdeps_.secrets = &no_links;
+  EXPECT_TRUE(Pair().error().message.contains("link key couldn't be stored"));
+  pdeps_.secrets = &secrets_;
+  // The store failing once it's paired.
+  bool failed = false;
+  for (int n = 1; n < 6 && !failed; ++n) {
+    int seen = 0;
+    const jobs::DbAccess inner = access_;
+    const jobs::DbAccess failing = [&, inner](const std::function<void(st::Db &)> &fn) {
+      if (seen++ == 0) {
+        FailNextAccess(n);
+      }
+      inner(fn);
+    };
+    st::Job job;
+    job.id = 9;
+    job.kind = "pair";
+    job.params_json = R"({"usb":"fake"})";
+    const std::atomic<bool> flag{false};
+    jobs::JobContext ctx(job, failing, Emitter(), flag, Clock());
+    const auto r = jobs::RunPair(ctx, pdeps_);
+    failed = !r && r.error().message.contains("couldn't be saved");
+  }
+  EXPECT_TRUE(failed);
 }
 
 // ---- the plan job ------------------------------------------------------------------
@@ -1632,6 +1779,102 @@ TEST_F(PipelineTest, WithoutAnEngineRecordingsStaySynced) {
   EXPECT_EQ(t.status, MN_E_MODEL);
   EXPECT_EQ(t.job, 0U);
   EXPECT_NE(t.error_json.find("no_engine"), std::string::npos);
+}
+
+TEST_F(PipelineTest, DecryptsARecordingToPlay) {
+  Open(false);
+  const auto sub = ctx_->Submit("sync.run@1", R"({"usb":"fake"})");
+  ASSERT_EQ(sub.status, MN_OK) << sub.error_json;
+  WaitFor("job.done", static_cast<std::int64_t>(sub.job));
+  const json list = Call("recordings.list@1", "{}");
+  ASSERT_EQ(list["recordings"].size(), 2U);
+  const auto a = list["recordings"][0]["id"].get<std::int64_t>();
+  const auto b = list["recordings"][1]["id"].get<std::int64_t>();
+  const auto audio = [&](std::int64_t id) {
+    return Call("recordings.audio@1", R"({"recording":)" + std::to_string(id) + "}");
+  };
+  const json first = audio(a);
+  ASSERT_EQ(first["_status"], MN_OK) << first.dump();
+  const fs::path played = first["path"].get<std::string>();
+  EXPECT_EQ(played.parent_path(), dir() / "ctx" / "playback");
+  EXPECT_GT(first["duration_ms"].get<std::int64_t>(), 0);
+  {
+    std::ifstream in(played, std::ios::binary);
+    std::string magic(4, '\0');
+    in.read(magic.data(), 4);
+    EXPECT_EQ(magic, "OggS");
+  }
+  // One at a time: the next replaces it.
+  const json second = audio(b);
+  ASSERT_EQ(second["_status"], MN_OK);
+  EXPECT_FALSE(fs::exists(played));
+  EXPECT_TRUE(fs::exists(second["path"].get<std::string>()));
+
+  EXPECT_EQ(Call("recordings.audio@1", "{}")["_status"], MN_E_INVALID);
+  EXPECT_EQ(audio(999)["_status"], MN_E_NOT_FOUND);
+  // A second connection to the store, to look and to change things.
+  auto key = micnote::secrets::FileSecrets(dir() / "secrets").Get("db_key").value();
+  st::DbKey k{};
+  std::ranges::copy(key, k.begin());
+  auto db = st::Db::Open(dir() / "ctx" / "micnote.db", k).value();
+  // A file that isn't a recording this host can open.
+  const auto stored = st::GetRecording(db, a).value();
+  ASSERT_TRUE(stored.has_value());
+  const fs::path mnr = dir() / "ctx" / (stored ? stored->mnr_path : std::string());
+  fs::copy_file(mnr, dir() / "kept.mnr");
+  {
+    std::ofstream(mnr, std::ios::binary | std::ios::trunc) << "not a recording";
+  }
+  EXPECT_EQ(audio(a)["error"]["code"], "decrypt");
+  fs::remove(mnr);
+  EXPECT_EQ(audio(a)["error"]["code"], "io");
+  fs::copy_file(dir() / "kept.mnr", mnr);
+  // Paths outside the data folder are never followed.
+  for (const char *bad : {"", "/etc/passwd", "../x.mnr"}) {
+    ASSERT_TRUE(db.Exec(std::string("UPDATE recordings SET mnr_path = '") + bad +
+                        "' WHERE id = " + std::to_string(a)));
+    EXPECT_EQ(audio(a)["_status"], MN_E_NOT_FOUND) << bad;
+  }
+  // The store failing.
+  ASSERT_TRUE(db.Exec("ALTER TABLE recordings RENAME TO gone"));
+  EXPECT_EQ(audio(b)["_status"], MN_E_IO);
+  ASSERT_TRUE(db.Exec("ALTER TABLE gone RENAME TO recordings"));
+#if !defined(_WIN32)
+  // Nowhere to write it (a read-only playback folder; root ignores that).
+  if (::geteuid() != 0) {
+    const fs::path last = second["path"].get<std::string>();  // what's there now
+    for (const auto &p : {last, last.parent_path()}) {
+      fs::permissions(p, fs::perms::owner_write, fs::perm_options::remove);
+    }
+    EXPECT_EQ(audio(b)["error"]["code"], "io");
+    for (const auto &p : {last, last.parent_path()}) {
+      fs::permissions(p, fs::perms::owner_write, fs::perm_options::add);
+    }
+  }
+#endif
+  // Without the host key it can't be decrypted.
+  ASSERT_TRUE(ctx_->secrets().Remove(micnote::secrets::kHostKey));
+  EXPECT_EQ(audio(b)["error"]["code"], "no_host_key");
+  // Nothing decrypted is left once the core closes, or after a crash.
+  ctx_.reset();
+  EXPECT_FALSE(fs::exists(dir() / "ctx" / "playback"));
+  fs::create_directories(dir() / "ctx" / "playback");
+  {
+    std::ofstream(dir() / "ctx" / "playback" / "1.opus") << "left over";
+  }
+  Open(false);
+  EXPECT_FALSE(fs::exists(dir() / "ctx" / "playback"));
+}
+
+TEST_F(PipelineTest, PairsThroughTheContext) {
+  Open(true);
+  puck_.pairing = true;
+  const auto sub = ctx_->Submit("devices.pair@1", R"({"usb":"fake","name":"desk"})");
+  ASSERT_EQ(sub.status, MN_OK) << sub.error_json;
+  EXPECT_EQ(WaitFor("pairing.sas")["colours"].size(), 4U);
+  WaitFor("job.done", static_cast<std::int64_t>(sub.job));
+  EXPECT_EQ(Call("devices.list@1", "{}")["devices"].size(), 1U);
+  EXPECT_EQ(ctx_->Submit("devices.pair@1", "{}").status, MN_E_INVALID);
 }
 
 TEST_F(PipelineTest, BadSubmissions) {

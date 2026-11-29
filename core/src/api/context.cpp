@@ -4,13 +4,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include "crypto/psa.hpp"
+#include "recording/ogg_writer.hpp"
+#include "recording/reader.hpp"
+#include "secrets/secrets.hpp"
 #include "store/repos.hpp"
 #include "store/schema.hpp"
 #include "transport/usb_serial.hpp"
@@ -186,6 +192,76 @@ std::expected<json, ApiError> RecordingsDelete(Context &ctx, store::Db &db, cons
   }
   ctx.Emit(json{{"type", "recording.deleted"}, {"id", *id}}.dump());
   return json{{"deleted", *id}};
+}
+
+// Playback (stage 4 §8: a temporary file). The recording, decrypted and
+// wrapped as Ogg Opus, in data_dir/playback/; one at a time, so asking for
+// another deletes the last, and the folder is emptied when the core opens
+// and closes. The app plays the file and may delete it when it's done.
+std::expected<json, ApiError> RecordingsAudio(Context &ctx, store::Db &db, const json &p) {
+  const auto id = IntParam(p, "recording");
+  if (!id) {
+    return std::unexpected(id.error());
+  }
+  auto r = store::GetRecording(db, *id);
+  if (!r) {
+    return std::unexpected(FromDb(r.error()));
+  }
+  if (!r->has_value()) {
+    return std::unexpected(NotFound("no recording " + std::to_string(*id)));
+  }
+  const std::string &rel = (*r)->mnr_path;
+  if (rel.empty() || !fs::path(rel).is_relative() || rel.contains("..")) {
+    return std::unexpected(NotFound("recording " + std::to_string(*id) + " has no audio file"));
+  }
+  std::ifstream in(ctx.data_dir() / rel, std::ios::binary);
+  if (!in) {
+    return std::unexpected(
+        ApiError{.status = MN_E_IO, .code = "io", .message = "can't read " + rel});
+  }
+  const std::vector<char> chars{std::istreambuf_iterator<char>(in), {}};
+  std::vector<std::byte> file(chars.size());
+  std::ranges::transform(chars, file.begin(), [](char c) { return static_cast<std::byte>(c); });
+
+  auto priv = ctx.secrets().Get(secrets::kHostKey);
+  if (!priv || priv->size() != crypto::kX25519KeySize) {
+    return std::unexpected(
+        ApiError{.status = MN_E_CRYPTO, .code = "no_host_key", .message = "no host key"});
+  }
+  auto host = recording::HostKey::FromPrivate(std::span(*priv).first<crypto::kX25519KeySize>());
+  crypto::Wipe(*priv);
+  // GCOVR_EXCL_START: any 32 bytes are an X25519 private key (it's clamped).
+  if (!host) {
+    return std::unexpected(
+        ApiError{.status = MN_E_CRYPTO, .code = "no_host_key", .message = "bad host key"});
+  }
+  // GCOVR_EXCL_STOP
+  const auto read = recording::ReadRecording(file, *host);
+  if (!read) {
+    return std::unexpected(
+        ApiError{.status = MN_E_CRYPTO, .code = "decrypt", .message = "can't decrypt " + rel});
+  }
+  const auto ogg = recording::WriteOggOpus(*read);
+  // GCOVR_EXCL_START: the packets are authenticated and came from the puck's
+  // own encoder; WriteOggOpus rejecting bad ones is covered in ogg_writer_test.
+  if (!ogg) {
+    return std::unexpected(ApiError{
+        .status = MN_E_IO, .code = "audio", .message = "the audio isn't Opus this host can wrap"});
+  }
+  // GCOVR_EXCL_STOP
+  const fs::path dir = ctx.data_dir() / "playback";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  const fs::path out = dir / (std::to_string(*id) + ".opus");
+  std::ofstream o(out, std::ios::binary | std::ios::trunc);
+  o.write(reinterpret_cast<const char *>(ogg->data()), static_cast<std::streamsize>(ogg->size()));
+  o.close();
+  if (!o) {
+    return std::unexpected(
+        ApiError{.status = MN_E_IO, .code = "io", .message = "can't write " + out.string()});
+  }
+  return json{{"path", out.string()}, {"duration_ms", read->DurationMs()}};
 }
 
 std::expected<json, ApiError> TranscriptsGet(Context & /*ctx*/, store::Db &db, const json &p) {
@@ -557,6 +633,7 @@ const std::map<std::string, Handler, std::less<>> &Methods() {
       {"recordings.list@1", RecordingsList},
       {"recordings.get@1", RecordingsGet},
       {"recordings.delete@1", RecordingsDelete},
+      {"recordings.audio@1", RecordingsAudio},
       {"transcripts.get@1", TranscriptsGet},
       {"search.query@1", SearchQuery},
       {"settings.get@1", SettingsGet},
@@ -675,6 +752,11 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
     });
   }
   queue_->Register("sync", [this](jobs::JobContext &ctx) { return RunSync(ctx, sync_deps_); });
+  pair_deps_ = jobs::PairDeps{.secrets = secrets_.get(),
+                              .open = options_.open,
+                              .timeout = options_.link_timeout,
+                              .confirm_wait = options_.pair_confirm_wait};
+  queue_->Register("pair", [this](jobs::JobContext &ctx) { return RunPair(ctx, pair_deps_); });
   if (options_.run_jobs) {
     [[maybe_unused]] const auto started = queue_->Start();
   }
@@ -683,6 +765,8 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
 Context::~Context() {
   lookups_->Close();  // a job waiting for the app gives up at once
   queue_->Stop();
+  std::error_code ec;
+  fs::remove_all(data_dir_ / "playback", ec);  // no decrypted audio left behind
 }
 
 Context::Submitted Context::Submit(std::string_view method, std::string_view params_json) {
@@ -700,11 +784,11 @@ Context::Submitted Context::Submit(std::string_view method, std::string_view par
   }
   std::string kind;
   std::optional<std::int64_t> ref;
-  if (method == "sync.run@1") {
+  if (method == "sync.run@1" || method == "devices.pair@1") {
     if (!params.contains("usb") || !params["usb"].is_string()) {
       return reject(MN_E_INVALID, "invalid_params", R"("usb" must be a string)");
     }
-    kind = "sync";
+    kind = method == "sync.run@1" ? "sync" : "pair";
   } else if (method == "transcribe.run@1" || method == "planner.plan@1") {
     kind = method == "planner.plan@1" ? "plan" : "transcribe";
     if (!queue_->Handles(kind)) {
@@ -817,6 +901,7 @@ std::expected<std::unique_ptr<Context>, ApiError> Context::Open(
     return std::unexpected(ApiError{
         .status = MN_E_IO, .code = "data_dir", .message = "can't create " + data_dir.string()});
   }
+  fs::remove_all(data_dir / "playback", ec);  // left over from a crash
   auto key = secrets::GetOrCreate(*secrets, "db_key", store::kDbKeySize);
   if (!key) {
     return std::unexpected(

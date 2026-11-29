@@ -320,6 +320,8 @@ class FakePuck : public micnote::transport::Transport {
     auto &ack = r.body.hello_ack;
     ack.has_device_info = true;
     ack.device_info.proto_version = 1;
+    ack.device_info.has_fw_version = true;
+    ack.device_info.fw_version = {.major = 0, .minor = 1, .patch = 0};
     std::ranges::copy(std::string_view("fake"), std::begin(ack.device_info.board));
     std::ranges::transform(device_id, std::begin(ack.device_info.device_id),
                            [](std::byte b) { return std::to_integer<pb_byte_t>(b); });

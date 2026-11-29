@@ -557,6 +557,12 @@ TEST_F(StoreTest, TranscriptsAndSearch) {
   EXPECT_EQ(hits[0].recording, rec);
   EXPECT_EQ(hits[0].start_ms, 1500);
   EXPECT_FALSE(st::Search(db, "\"unbalanced"));
+  // The form the app sends (each word quoted, the last a prefix): the
+  // results come while typing, and FTS5's syntax words are just words.
+  EXPECT_EQ(st::Search(db, R"("budg"*)").value().size(), 2U);
+  EXPECT_EQ(st::Search(db, R"("pull" "req"*)").value().size(), 1U);
+  EXPECT_EQ(st::Search(db, R"("review" "NOT"*)").value().size(), 0U);
+  EXPECT_EQ(st::Search(db, R"("meeting-notes"*)").value().size(), 1U);
 
   // Re-transcribing replaces the old segments, in the index too.
   t.recording = rec;

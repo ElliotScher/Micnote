@@ -108,3 +108,58 @@ final actionsProvider = FutureProvider.family<List<Map<String, Object?>>, int>((
   final got = await core.call('actions.list@1', {'recording': id});
   return (got['actions'] as List<Object?>).cast<Map<String, Object?>>();
 });
+
+/// The paired pucks; refreshed when one is paired or synced.
+final devicesProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
+  final core = await ref.watch(coreProvider.future);
+  ref.listen(coreEventsProvider, (_, next) {
+    final type = next.value?['type'];
+    if (type == 'device.paired' ||
+        (type == 'job.done' && next.value?['kind'] == 'sync')) {
+      ref.invalidateSelf();
+    }
+  });
+  final got = await core.call('devices.list@1');
+  return (got['devices'] as List<Object?>).cast<Map<String, Object?>>();
+});
+
+/// What the user typed in the search box; empty when not searching.
+final searchTextProvider = NotifierProvider<SearchText, String>(SearchText.new);
+
+class SearchText extends Notifier<String> {
+  @override
+  String build() => '';
+
+  void set(String text) => state = text;
+}
+
+/// Turns typed words into a full-text query that can't be a syntax error:
+/// each word quoted (so `don't`, `budget-2026` or `NOT` are just words), all
+/// of them required, and the last one a prefix, so results come while
+/// typing. Null when there's nothing to search for.
+String? ftsQuery(String text) {
+  final words = text
+      .split(RegExp(r'\s+'))
+      .map((w) => w.replaceAll('"', ''))
+      .where((w) => w.isNotEmpty)
+      .toList();
+  if (words.isEmpty) return null;
+  return [
+    for (final (i, w) in words.indexed)
+      i == words.length - 1 ? '"$w"*' : '"$w"',
+  ].join(' ');
+}
+
+/// The segments matching the search, best first.
+final searchResultsProvider = FutureProvider<List<Map<String, Object?>>>((
+  ref,
+) async {
+  final query = ftsQuery(ref.watch(searchTextProvider));
+  if (query == null) return const [];
+  final core = await ref.watch(coreProvider.future);
+  ref.listen(coreEventsProvider, (_, next) {
+    if (next.value?['type'] == 'transcript.ready') ref.invalidateSelf();
+  });
+  final got = await core.call('search.query@1', {'q': query, 'limit': 50});
+  return (got['hits'] as List<Object?>).cast<Map<String, Object?>>();
+});

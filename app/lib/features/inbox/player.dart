@@ -73,7 +73,11 @@ abstract interface class AudioOut {
 }
 
 class MediaKitAudioOut implements AudioOut {
-  final mk.Player _player = mk.Player();
+  /// A new media_kit player, or [player] (tests give one with no audio
+  /// device to need).
+  MediaKitAudioOut([mk.Player? player]) : _player = player ?? mk.Player();
+
+  final mk.Player _player;
 
   @override
   Future<void> open(String path) => _player.open(mk.Media(path), play: false);

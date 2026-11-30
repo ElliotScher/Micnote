@@ -30,7 +30,7 @@ int mn_abi_c_test(const char *data_dir, char *msg, size_t cap) {
   mn_config config;
   mn_context *ctx = NULL;
   char *out = NULL;
-  size_t i;
+  size_t i = 0;
 
   for (i = 0; i < sizeof(db_key); ++i) {
     db_key[i] = (uint8_t)i;

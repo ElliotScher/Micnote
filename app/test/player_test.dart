@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' as mk;
 import 'package:micnote/features/inbox/player.dart';
 
 /// [seconds] of 16 kHz mono silence as a WAV file.
@@ -98,7 +99,11 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('micnote_mk');
     addTearDown(() => dir.deleteSync(recursive: true));
     final wav = File('${dir.path}/two.wav')..writeAsBytesSync(silence(2));
-    final out = MediaKitAudioOut();
+    // mpv's null audio output: CI runners have no sound card, and with none
+    // mpv never starts playing.
+    final player = mk.Player();
+    await (player.platform! as mk.NativePlayer).setProperty('ao', 'null');
+    final out = MediaKitAudioOut(player);
     final playing = <bool>[];
     final positions = <Duration>[];
     final subs = [

@@ -99,6 +99,9 @@ dist/
 # Secrets and keys
 *.pem
 *.key
+# The scripted mail server's certificate key: test-only, made for the tests
+# (app/test/mail_transport_test.dart), never a real secret.
+!app/test/fixtures/mail_server.key
 *.jks
 *.keystore
 *.p12

@@ -81,7 +81,9 @@ class SourcesTest(unittest.TestCase):
     def test_relative_names(self) -> None:
         self.assertEqual(gate.relative(f"{self.root}/lib/a.dart", self.root), "lib/a.dart")
         self.assertEqual(gate.relative("lib/a.dart", self.root), "lib/a.dart")
-        self.assertEqual(gate.relative("/elsewhere/x.dart", self.root), "/elsewhere/x.dart")
+        # Absolute on every system (a bare "/x" has no drive on Windows).
+        elsewhere = self.root.parent / "elsewhere" / "x.dart"
+        self.assertEqual(gate.relative(str(elsewhere), self.root), elsewhere.as_posix())
 
     def report(self, text: str) -> Path:
         path = self.root / "lcov.info"

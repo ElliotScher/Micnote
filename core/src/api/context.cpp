@@ -193,9 +193,10 @@ std::expected<json, ApiError> RecordingsDelete(Context &ctx, store::Db &db, cons
   if (auto gone = store::DeleteRecording(db, *id); !gone) {
     return std::unexpected(FromDb(gone.error()));
   }
-  // Only ever a file inside data_dir (the store writes relative paths).
+  // Only ever a file inside data_dir (the store writes relative paths). No
+  // root at all: on Windows "/x" is "relative" yet means the drive's root.
   const fs::path rel((*r)->mnr_path);
-  if (!rel.empty() && rel.is_relative() && !(*r)->mnr_path.contains("..")) {
+  if (!rel.empty() && !rel.has_root_path() && !(*r)->mnr_path.contains("..")) {
     std::error_code ec;
     fs::remove(ctx.data_dir() / rel, ec);
   }
@@ -220,7 +221,8 @@ std::expected<json, ApiError> RecordingsAudio(Context &ctx, store::Db &db, const
     return std::unexpected(NotFound("no recording " + std::to_string(*id)));
   }
   const std::string &rel = (*r)->mnr_path;
-  if (rel.empty() || !fs::path(rel).is_relative() || rel.contains("..")) {
+  // As in RecordingsDelete: no root, no "..", so only inside data_dir.
+  if (rel.empty() || fs::path(rel).has_root_path() || rel.contains("..")) {
     return std::unexpected(NotFound("recording " + std::to_string(*id) + " has no audio file"));
   }
   std::ifstream in(ctx.data_dir() / rel, std::ios::binary);

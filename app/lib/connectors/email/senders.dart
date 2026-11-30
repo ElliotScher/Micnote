@@ -291,7 +291,8 @@ class SmtpSender implements MailSender {
 /// The real SMTP and IMAP, with enough_mail. Tested against a scripted
 /// server (test/mail_transport_test.dart); a real one is still to try.
 class EnoughMailTransport implements MailTransport {
-  const EnoughMailTransport();
+  // Only ever made as a const, at compile time: no line runs at run time.
+  const EnoughMailTransport(); // coverage:ignore-line
 
   static const _timeout = Duration(seconds: 30);
 

@@ -23,6 +23,7 @@
 #include "aead.h"
 #include "babblekit/testcase.h"
 #include "ble.h"
+#include "framing.h"
 #include "mnr.h"
 #include "pairing.h"
 #include "recstore.h"
@@ -267,5 +268,52 @@ void host_main(void)
     TEST_ASSERT(strcmp(resp.body.host_list.hosts[0].name, "bsim host") == 0, "host name");
     hl_disconnect(conn);
 
-    TEST_PASS("host: bonded, paired, synced over L2CAP, authenticated over L2CAP and GATT");
+    /* 5: what the puck does with a host that misbehaves. */
+    static uint8_t junk[2048];
+
+    memset(junk, 0xFF, sizeof(junk));
+    /* A second L2CAP channel is refused; bytes on GATT while L2CAP owns the
+     * link are ignored; the session carries on. */
+    conn = hl_connect(&pending);
+    TEST_ASSERT(hl_encrypt(conn) == 0, "re-encryption");
+    const uint16_t psm2 = read_psm(conn);
+
+    hl_gatt_find(conn);
+    TEST_ASSERT(hl_open(conn, HL_L2CAP, psm2) == 0, "L2CAP");
+    authenticate();
+    TEST_ASSERT(hl_open_second(conn, psm2) != 0, "a second channel was let in");
+    TEST_ASSERT(hl_gatt_write(conn, junk, 16) == 0, "GATT write");
+    call(micnote_v1_Frame_get_status_tag, micnote_v1_Frame_device_status_tag, "GetStatus", 5000);
+    /* The channel closed without a word: the next transport starts afresh. */
+    hl_l2cap_close();
+    hl_disconnect(conn);
+
+    /* A channel opened and closed before it carried anything. */
+    conn = hl_connect(&pending);
+    TEST_ASSERT(hl_encrypt(conn) == 0, "re-encryption");
+    TEST_ASSERT(hl_open(conn, HL_L2CAP, read_psm(conn)) == 0, "L2CAP");
+    hl_l2cap_close();
+    hl_disconnect(conn);
+
+    /* Bytes that aren't frames: dropped. */
+    conn = hl_connect(&pending);
+    TEST_ASSERT(hl_encrypt(conn) == 0, "re-encryption");
+    TEST_ASSERT(hl_open(conn, HL_L2CAP, read_psm(conn)) == 0, "L2CAP");
+    (void)hl_send_raw(junk, 64);
+    TEST_ASSERT(hl_wait_disconnected(conn, 5000), "kept a link sending garbage");
+    hl_disconnect(conn);
+
+    /* More than the puck can queue at once: dropped. */
+    conn = hl_connect(&pending);
+    TEST_ASSERT(hl_encrypt(conn) == 0, "re-encryption");
+    TEST_ASSERT(hl_open(conn, HL_L2CAP, read_psm(conn)) == 0, "L2CAP");
+    for (int i = 0; i < 4; i++) {
+        (void)hl_send_raw(junk, sizeof(junk));
+    }
+    TEST_ASSERT(hl_wait_disconnected(conn, 5000), "kept a link that overflowed");
+    hl_disconnect(conn);
+
+    TEST_PASS(
+        "host: bonded, paired, synced over L2CAP, authenticated over L2CAP and GATT, "
+        "and dropped when it misbehaved");
 }

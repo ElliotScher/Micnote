@@ -33,9 +33,11 @@ int main(void)
 
     while (true) {
         ret = gpio_pin_toggle_dt(&led);
-        if (ret < 0) {
-            LOG_ERR("Failed to toggle LED0: %d", ret);
-            return 1;
+        /* A pin that configured fine fails to toggle only if its GPIO
+         * controller has gone, which native_sim's can't. */
+        if (ret < 0) {                                 /* GCOVR_EXCL_BR_LINE */
+            LOG_ERR("Failed to toggle LED0: %d", ret); /* GCOVR_EXCL_LINE */
+            return 1;                                  /* GCOVR_EXCL_LINE */
         }
 
         led_state = !led_state;

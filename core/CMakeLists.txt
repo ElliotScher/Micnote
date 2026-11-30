@@ -163,6 +163,7 @@ add_library(micnote_impl STATIC
   src/store/db.cpp
   src/store/schema.cpp
   src/store/repos.cpp
+  src/actions/lifecycle.cpp
   src/secrets/secrets.cpp
   src/secrets/keychain.cpp
   src/time/clock_fix.cpp
@@ -312,6 +313,25 @@ if(MICNOTE_LLM)
   add_library(micnote::llm ALIAS micnote_llm)
   target_link_libraries(micnote_llm PUBLIC micnote::impl PRIVATE llama micnote::warnings)
   target_compile_definitions(micnote_llm PUBLIC MICNOTE_HAVE_LLM=1)
+endif()
+
+# Under coverage, whisper.cpp, llama.cpp and ggml are built optimized and
+# uninstrumented: gcovr.cfg doesn't count them, and the model tests the
+# coverage job runs would be far too slow at -O0 and with their debug checks.
+# (--coverage is taken out, not countered: gcc expands it after every other
+# flag, so a later -fno-profile-arcs loses.)
+if(MICNOTE_COVERAGE)
+  foreach(_dep ggml ggml-base ggml-cpu whisper llama)
+    if(TARGET ${_dep})
+      get_target_property(_opts ${_dep} COMPILE_OPTIONS)
+      if(_opts)
+        list(REMOVE_ITEM _opts --coverage)
+        set_target_properties(${_dep} PROPERTIES COMPILE_OPTIONS "${_opts}")
+      endif()
+      target_compile_options(${_dep} PRIVATE -O2)
+      target_compile_definitions(${_dep} PRIVATE NDEBUG)
+    endif()
+  endforeach()
 endif()
 
 if(MICNOTE_HTTPS)

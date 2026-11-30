@@ -70,9 +70,12 @@ static void go_fast(struct k_work *w)
     if (phy != 0) {
         LOG_DBG("2M PHY request: %d", phy);
     }
+    /* GCOVR_EXCL_START: the controller refuses these only while another
+     * link-layer procedure runs, timing BabbleSim's peers don't produce. */
     if (p != 0 || dl != 0) {
         LOG_WRN("transfer parameters: interval %d, data length %d", p, dl);
     }
+    /* GCOVR_EXCL_STOP */
 }
 
 /* Idle: 100-500 ms (80-400 x 1.25 ms), latency 4. */
@@ -81,6 +84,8 @@ static void go_idle(struct k_work *w)
     ARG_UNUSED(w);
     const struct bt_le_conn_param idle = BT_LE_CONN_PARAM_INIT(80, 400, 4, 600);
 
+    /* GCOVR_EXCL_START: the work running just after a disconnect, or the
+     * controller refusing (as above): timing, not input. */
     if (current != NULL) {
         const int err = bt_conn_le_param_update(current, &idle);
 
@@ -88,6 +93,7 @@ static void go_idle(struct k_work *w)
             LOG_WRN("idle parameters: %d", err);
         }
     }
+    /* GCOVR_EXCL_STOP */
 }
 
 static void activity(void)
@@ -113,8 +119,10 @@ void mn_ble_rx(enum mn_ble_transport t, const uint8_t *data, size_t len)
     const uint32_t put = ring_buf_put(&mn_ble_rx_ring, data, len);
 
     k_spin_unlock(&rx_lock, key);
-    if (put != len) {
-        atomic_set(&ev_overflow, 1);
+    /* The link thread drains each packet as it lands in BabbleSim; on the
+     * puck it can fall 4 KB behind (a flash write, say). */
+    if (put != len) {                /* GCOVR_EXCL_BR_LINE */
+        atomic_set(&ev_overflow, 1); /* GCOVR_EXCL_LINE */
     }
     k_sem_give(&wake);
 }
@@ -135,6 +143,9 @@ static int link_send(const uint8_t *bytes, size_t len, void *ctx)
 {
     ARG_UNUSED(ctx);
     activity();
+    /* GCOVR_EXCL_START: the link only answers bytes that came on a
+     * transport, so it's set; and the connection going in between is a
+     * race. */
     switch (atomic_get(&transport)) {
         case MN_BLE_L2CAP:
             return mn_l2cap_send(bytes, len);
@@ -146,6 +157,7 @@ static int link_send(const uint8_t *bytes, size_t len, void *ctx)
         default:
             return -ENOTCONN;
     }
+    /* GCOVR_EXCL_STOP */
 }
 
 /* ---- the link thread ----------------------------------------------------- */
@@ -192,16 +204,18 @@ static void link_main(void *a, void *b, void *c)
             if (ret < 0) {
                 /* Lost framing or the link failed: drop the connection. */
                 LOG_WRN("link error %d: disconnecting", ret);
-                if (current != NULL) {
+                if (current != NULL) { /* GCOVR_EXCL_BR_LINE: gone meanwhile is a race */
                     (void)bt_conn_disconnect(current, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
                 }
                 break;
             }
         }
+        /* GCOVR_EXCL_START: an overflow (see mn_ble_rx). */
         if (atomic_cas(&ev_overflow, 1, 0) && current != NULL) {
             LOG_WRN("receive queue overflowed: disconnecting");
             (void)bt_conn_disconnect(current, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
         }
+        /* GCOVR_EXCL_STOP */
         atomic_set(&confirm_pending, link.confirm_pending);
     }
 }
@@ -211,6 +225,9 @@ static void link_main(void *a, void *b, void *c)
 static void on_connected(struct bt_conn *conn, uint8_t err)
 {
     /* Connection callbacks are global: ignore them until mn_ble_init(). */
+    /* GCOVR_EXCL_START: a connection that failed to set up, or a second
+     * one: advertising stops when a host connects, so one arrives only by
+     * a race in the controller. */
     if (link_cfg == NULL || err != 0) {
         return;
     }
@@ -219,6 +236,7 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
         (void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
         return;
     }
+    /* GCOVR_EXCL_STOP */
     current = bt_conn_ref(conn);
     k_work_cancel_delayable(&adv_timeout);
     LOG_INF("connected");
@@ -226,7 +244,7 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 
 static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 {
-    if (link_cfg == NULL || conn != current) {
+    if (link_cfg == NULL || conn != current) { /* GCOVR_EXCL_BR_LINE: a second one, as above */
         return;
     }
     LOG_INF("disconnected (0x%02x)", reason);
@@ -240,7 +258,7 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 static void on_params(struct bt_conn *conn, uint16_t interval, uint16_t latency, uint16_t timeout)
 {
     ARG_UNUSED(timeout);
-    if (link_cfg != NULL && conn == current) {
+    if (link_cfg != NULL && conn == current) { /* GCOVR_EXCL_BR_LINE: as above */
         LOG_INF("connection interval %u x 1.25 ms, latency %u", interval, latency);
     }
 }
@@ -255,14 +273,21 @@ static enum bt_security_err pairing_accept(struct bt_conn *conn,
                                            const struct bt_conn_pairing_feat *const feat)
 {
     ARG_UNUSED(conn);
+    /* GCOVR_EXCL_START: a backstop. In BabbleSim, Zephyr's SMP refuses the
+     * stranger's request itself (reason 0x03) before calling this; the
+     * pairing window's own logic is tested in tests/dispatch. */
     if (link_cfg->pairing_open == NULL || !link_cfg->pairing_open()) {
         LOG_WRN("bonding refused: no pairing window");
         return BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
     }
+    /* GCOVR_EXCL_STOP */
+    /* GCOVR_EXCL_START: every BabbleSim role shares one image, which pairs
+     * with LE Secure Connections; a legacy-only host needs another. */
     if (feat == NULL || (feat->auth_req & SMP_AUTH_SC) == 0) {
         LOG_WRN("bonding refused: legacy pairing");
         return BT_SECURITY_ERR_AUTH_REQUIREMENT;
     }
+    /* GCOVR_EXCL_STOP */
     return BT_SECURITY_ERR_SUCCESS;
 }
 
@@ -302,7 +327,8 @@ int mn_ble_advertise(enum mn_adv_mode mode, bool sync_pending)
         BT_LE_ADV_PARAM_INIT(BT_LE_ADV_OPT_CONN, t.interval_min, t.interval_max, NULL);
     const int ret = bt_le_adv_start(&param, ad, ARRAY_SIZE(ad), NULL, 0);
 
-    if (ret == 0) {
+    /* The controller refuses only when out of advertising sets. */
+    if (ret == 0) { /* GCOVR_EXCL_BR_LINE */
         k_work_reschedule(&adv_timeout, K_MSEC(t.duration_ms));
     }
     return ret;

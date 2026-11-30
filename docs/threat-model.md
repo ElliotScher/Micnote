@@ -98,18 +98,19 @@ Threats are classified with STRIDE: **S**poofing, **T**ampering, **R**epudiation
 ### A3 Action payloads
 | STRIDE | Threat | Adv. | Mitigation | Stage | Status |
 |---|---|---|---|---|---|
-| T, E | Planner drafts an action the user didn't intend (injected, hallucinated) | P | Drafts only; typed actions from registered schemas; confirmation shows the exact final payload; hold-to-confirm for high-risk actions. See §5 | 3, 4 | Planned |
+| T, E | Planner drafts an action the user didn't intend (injected, hallucinated) | P | Drafts only; typed actions from registered schemas; confirmation shows the exact final payload; hold-to-confirm for high-risk actions. See §5. The confirm sheet (always shown; never skipped, decided 2026-11-29) and hold-to-confirm, with the risk set by the registry rather than the draft, are built (stage 4 PR 3); each connector's exact preview comes with PRs 4-5 | 3, 4 | Partly mitigated |
 | I | A drafted action exfiltrates data (e.g. an email to an attacker's address) | P | The confirm sheet shows every recipient; the stage 3 eval counts recipients that appear in neither the memo nor the context (target: 0). A warning for first-time recipients is proposed in §6.6 | 3, 4 | Planned / Open |
-| T | Payload changed between confirm and execute | M, T2 | The executor sends the confirmed revision only; revisions are immutable and recorded in the audit log | 4 | Planned |
-| R | User disputes what was sent | — | Audit log of every execution (revision, result link, time); idempotency keys prevent double sends | 4 | Planned |
-| D | A retry after a network failure sends twice | — | Idempotency key per action; email undo window | 4 | Planned |
+| T | A draft's email body carries HTML or a script (injected text) | P | The HTML part is rendered from markdown with raw HTML escaped, links kept only for http, https and mailto, and images dropped (stage 4 PR 4) | 4 | Mitigated (stage 4 PR 4) |
+| T | Payload changed between confirm and execute | M, T2 | The executor sends the confirmed revision only; revisions are immutable and recorded in the audit log. Enforced by the core (stage 4 PR 3): nothing can be edited once confirmed, a run starts only from the confirmed revision, and a move from a stale view is refused. Attachments are named by SHA-256 in the confirmed revision, and one that changed is refused when sent (PR 4) | 4 | Mitigated (stage 4 PR 3) |
+| R | User disputes what was sent | — | Audit log of every execution (revision, result link, time); idempotency keys prevent double sends. Every move is an audit entry (who, which revision, from and to), and every run an `executions` row with its outcome and what the service returned (stage 4 PR 3); the connectors' use of the keys comes with PRs 4-5 | 4 | Partly mitigated |
+| D | A retry after a network failure sends twice | — | Idempotency key per action; email undo window. An action whose outcome isn't known (the app closed mid-run) becomes retryable but not editable, so a retry can't differ from what may have happened (stage 4 PR 3); checking the service by the key before retrying is each connector's (PRs 4-5) | 4 | Planned |
 
 ### A4 Connector tokens and the Claude API key
 | STRIDE | Threat | Adv. | Mitigation | Stage | Status |
 |---|---|---|---|---|---|
-| I | Tokens read from a stolen host | T2 | OS keychain / Keystore / Secure Enclave-backed storage; never in the DB or logs | 2, 4 | Planned |
-| E | A token can do more than Micnote needs | T2, C | Minimal OAuth scopes per connector, reviewed in stage 7; revoke from settings | 4, 7 | Planned |
-| S | OAuth code interception or a fake login page | N, C | OAuth 2 with PKCE and `state`; system auth sessions (ASWebAuthenticationSession, Custom Tabs) or a loopback redirect, not an embedded webview where avoidable; GitHub device flow | 4, 5 | Planned |
+| I | Tokens read from a stolen host | T2 | OS keychain / Keystore / Secure Enclave-backed storage; never in the DB or logs. Email tokens and app passwords are in secure storage under `conn/email/<address>`; the core's setting holds only addresses, servers and signatures (stage 4 PR 4) | 2, 4 | Partly mitigated (email) |
+| E | A token can do more than Micnote needs | T2, C | Minimal OAuth scopes per connector, reviewed in stage 7; revoke from settings. Email asks only to send and to read contacts (`gmail.send`, `contacts.readonly`; `Mail.Send`, `Contacts.Read`), never to read mail. Removing an account deletes its tokens here, and revokes them at Google (RFC 7009); Microsoft has no per-token revocation, so an Outlook sign-in lasts until it expires or is removed in the Microsoft account's settings | 4, 7 | Partly mitigated (email) |
+| S | OAuth code interception or a fake login page | N, C | OAuth 2 with PKCE and `state`; system auth sessions (ASWebAuthenticationSession, Custom Tabs) or a loopback redirect, not an embedded webview where avoidable; GitHub device flow. Desktop: PKCE S256, a random `state` the loopback server checks (anything else is refused), a server bound to 127.0.0.1 only and closed after one sign-in or 5 minutes, and the provider's own page in the system browser (stage 4 PR 4) | 4, 5 | Partly mitigated (desktop) |
 | I | TLS interception | C | OS trust store, no custom CA overrides (no pinning; it breaks on provider rotation) | 3, 4 | Planned |
 
 ### A5 Device and host keys

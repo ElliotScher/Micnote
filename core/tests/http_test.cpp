@@ -180,8 +180,10 @@ bool Has(const Received &r, const std::string &header) {
 
 TEST(CurlClient, PostsAndReads) {
   const std::string big(1 << 20, 'x');
-  MockServer server({Reply(201, "made", "X-Thing:  A b \r\nRetry-After: 7\r\n"), Reply(200, "ok"),
-                     Reply(200, "got")});
+  MockServer server(
+      {Reply(201, "made",
+             "X-Thing:  A b \r\nRetry-After: 7\r\nX-Tab:\tt\r\nX-Empty:  \r\nX-None:\r\n"),
+       Reply(200, "ok"), Reply(200, "got")});
   http::CurlClient client;
   http::Request req{.url = server.Url() + "/v1/messages",
                     .headers = {{"x-api-key", "k"}, {"content-type", "application/json"}},
@@ -192,6 +194,9 @@ TEST(CurlClient, PostsAndReads) {
   EXPECT_EQ(r->body, "made");
   EXPECT_EQ(r->headers.at("x-thing"), "A b");
   EXPECT_EQ(r->headers.at("retry-after"), "7");
+  EXPECT_EQ(r->headers.at("x-tab"), "t");
+  EXPECT_EQ(r->headers.at("x-empty"), "");
+  EXPECT_EQ(r->headers.at("x-none"), "");
 
   req.body = big;
   const auto r2 = client.Post(req, {});

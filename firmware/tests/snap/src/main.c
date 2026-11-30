@@ -305,4 +305,14 @@ ZTEST(snap, test_full_scale_fields)
     zassert_equal(n_snapped, 1);
 }
 
+/* A shock time-stamped after the field reading (the sensors' clocks a
+ * little apart) isn't taken as that snap's knock. */
+ZTEST(snap, test_shock_after_the_reading_not_used)
+{
+    off_ring(5000);
+    mn_snap_shock(&s, 3500, now + 60000);
+    on_ring(3000);
+    zassert_equal(n_snapped + n_charger, 0);
+}
+
 ZTEST_SUITE(snap, NULL, NULL, reset, NULL, NULL);

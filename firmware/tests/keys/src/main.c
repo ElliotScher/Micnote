@@ -14,6 +14,7 @@
 #include <psa/crypto.h>
 
 #include "aead.h"
+#include "faults.h"
 #include "keys.h"
 #include "mnr.h"
 #include "recstore.h"
@@ -266,4 +267,42 @@ ZTEST(keys, test_6_rewrap_with_the_wrong_key)
     zassert_equal(mn_recstore_rewrap(DIR, 0x100000006ULL, host_key, fallback.host_id, &host, eph),
                   -EBADMSG);
     zassert_ok(open_as(0x100000006ULL, fallback.id, fallback.host_id));
+}
+
+/* Last, as it leaves the key store as it found it: a fallback key there. */
+ZTEST(keys, test_7_when_psa_fails)
+{
+    struct mn_fallback_key k;
+
+    /* Can't tell whether it exists: not made again. */
+    mn_fault_status("psa_get_key_attributes", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    /* Told it doesn't exist (either way PSA says so) while it does: making
+     * it again fails rather than replacing it. */
+    mn_fault_status("psa_get_key_attributes", 1, PSA_ERROR_DOES_NOT_EXIST);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    mn_fault_status("psa_get_key_attributes", 1, PSA_ERROR_INVALID_HANDLE);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    zassert_equal(mn_keys_fallback(&k), 0, "the old one is still there");
+
+    /* Its public half or its ID can't be had. */
+    mn_fault_status("psa_export_public_key", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    mn_fault_len("psa_export_public_key", 1, 31);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    mn_fault_status("psa_hash_compute", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+
+    /* Destroying it fails. */
+    mn_fault_status("psa_destroy_key", 1, PSA_ERROR_STORAGE_FAILURE);
+    zassert_equal(mn_keys_fallback_destroy(), -EIO);
+
+    /* Making a new one fails, or comes back under another ID. */
+    zassert_ok(mn_keys_fallback_destroy());
+    mn_fault_status("psa_generate_key", 1, PSA_ERROR_INSUFFICIENT_STORAGE);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    mn_fault_skip("psa_generate_key", 1, PSA_SUCCESS, MN_KEY_ID_FALLBACK + 1);
+    zassert_equal(mn_keys_fallback(&k), -EIO);
+    mn_fault_clear();
+    zassert_equal(mn_keys_fallback(&k), 1, "made for real this time");
 }

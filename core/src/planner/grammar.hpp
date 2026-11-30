@@ -3,6 +3,7 @@
 // §4.3). Properties come out in a fixed order: required ones, then optional.
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +24,19 @@ std::string GbnfLiteral(std::string_view text);
 // choice, date or address may be null and text or a list left empty, plus
 // rationale and confidence. Nothing else is the model's to write.
 nlohmann::json DraftSchema(const nlohmann::json &params_schema);
+
+// Fields only the user fills (stage 4 PR 4; decided 2026-11-29): an email's
+// attachments. A model never drafts them (they're left out of its grammar
+// and dropped from what it answers), never sees them (they're taken out of
+// the draft it's shown), and a new draft keeps the user's.
+inline constexpr std::array<std::string_view, 1> kUserOnlyFields{"attachments"};
+
+// params without the user-only fields.
+nlohmann::json WithoutUserOnly(nlohmann::json params);
+
+// Puts `previous` draft's user-only fields into `draft` (both drafts:
+// {params, ...}); a previous that isn't a draft adds nothing.
+void KeepUserOnly(nlohmann::json &draft, const nlohmann::json &previous);
 
 // The draft (docs/action-schema.md §3) from what the model wrote: blanks are
 // dropped, and the required fields left without a value become

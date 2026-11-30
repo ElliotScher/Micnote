@@ -50,4 +50,15 @@ void hl_interval(uint16_t *interval, uint16_t *latency);
 /* The L2CAP channel's negotiated send MTU, or 0. */
 uint16_t hl_l2cap_tx_mtu(void);
 
+/* For the puck's error paths (host.c, step 5): raw bytes on the open
+ * stream; finding the GATT handles without subscribing; a raw GATT write;
+ * closing the L2CAP channel; a second channel; waiting for the puck to
+ * drop the connection. */
+int hl_send_raw(const uint8_t *data, size_t len);
+void hl_gatt_find(struct bt_conn *conn);
+int hl_gatt_write(struct bt_conn *conn, const uint8_t *data, size_t len);
+void hl_l2cap_close(void);
+int hl_open_second(struct bt_conn *conn, uint16_t psm);
+bool hl_wait_disconnected(struct bt_conn *conn, uint32_t ms);
+
 #endif /* MICNOTE_BSIM_LINK_ROLES_H_ */

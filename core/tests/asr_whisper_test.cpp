@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -113,6 +114,31 @@ TEST(Whisper, TranscribesTheJfkSample) {
   const std::string text = Joined(*segs);
   EXPECT_NE(text.find("ask not what your country can do for you"), std::string::npos) << text;
   EXPECT_LE(segs->back().end_ms, 11100);
+}
+
+// No audio: no segments, without asking whisper.
+TEST(Whisper, NothingToHearGivesNothing) {
+  REQUIRE_MODEL();
+  auto engine = WhisperEngine::Load(ModelPath());
+  ASSERT_TRUE(engine.has_value());
+  const auto segs = (*engine)->Run(std::span<const float>{}, AsrOptions{});
+  ASSERT_TRUE(segs.has_value());
+  EXPECT_TRUE(segs->empty());
+}
+
+// A backend this build hasn't; a thread count and a prompt of one's own.
+TEST(Whisper, EngineOptions) {
+  REQUIRE_MODEL();
+  EXPECT_EQ(WhisperEngine::Load(ModelPath(), "", "cuda").error(), AsrError::kBackend);
+  auto engine = WhisperEngine::Load(ModelPath());
+  ASSERT_TRUE(engine.has_value());
+  const auto pcm = ReadWav(fs::path(MICNOTE_WHISPER_SAMPLES) / "jfk.wav");
+  AsrOptions o;
+  o.threads = 2;
+  o.initial_prompt = "President Kennedy's inaugural address.";
+  const auto segs = (*engine)->Run(pcm, o);
+  ASSERT_TRUE(segs.has_value());
+  EXPECT_NE(Joined(*segs).find("your country"), std::string::npos) << Joined(*segs);
 }
 
 // Every backend this build and machine have gives the same words, and says
@@ -539,3 +565,228 @@ TEST(Whisper, CliTranscribesAStoredRecordingAndRunFindsTheModel) {
 }
 
 }  // namespace
+
+namespace {
+
+// A directory with host_a's key, a store holding recording 1 (the
+// two-host test vector), and a models directory linked from the test model.
+struct CliScene {
+  fs::path dir;
+  std::ostringstream out;
+  std::ostringstream err;
+  micnote::cli::Env env{};
+
+  CliScene() {
+    std::random_device rd;
+    dir = fs::temp_directory_path() / ("micnote-asr-opts-" + std::to_string(rd()));
+    fs::create_directories(dir / "data" / "rec");
+    fs::create_directories(dir / "models");
+    std::ifstream vin(std::string(MICNOTE_TESTVECTORS_DIR) + "/vectors.json");
+    const auto vectors = nlohmann::json::parse(vin);
+    const std::string hex = vectors["keys"]["host_a"]["priv"].get<std::string>();
+    std::ofstream key(dir / "host.key", std::ios::binary);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+      key.put(static_cast<char>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+    }
+    key.close();
+    fs::copy_file(std::string(MICNOTE_TESTVECTORS_DIR) + "/rec_two_hosts.mnr",
+                  dir / "data" / "rec" / "a.mnr");
+    env.out = &out;
+    env.err = &err;
+    env.now_unix_ms = [] { return std::uint64_t{0}; };
+    env.default_key = dir / "host.key";
+    env.models_dir = dir / "models";
+    env.data_dir = dir / "data";
+    env.wait = [](std::chrono::milliseconds) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return true;
+    };
+  }
+  CliScene(const CliScene &) = delete;
+  CliScene &operator=(const CliScene &) = delete;
+  CliScene(CliScene &&) = delete;
+  CliScene &operator=(CliScene &&) = delete;
+  ~CliScene() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+
+  int Run(const std::vector<std::string> &args) {
+    out.str({});
+    err.str({});
+    const std::vector<std::string_view> views(args.begin(), args.end());
+    return micnote::cli::Run(views, env);
+  }
+
+  // Recording 1 in the store, as a sync leaves it.
+  void Store() {
+    ASSERT_EQ(Run({"db", "recordings"}), 0) << err.str();
+    micnote::secrets::FileSecrets secrets(dir);
+    const auto key = secrets.Get("db_key").value();
+    micnote::store::DbKey k{};
+    std::ranges::copy(key, k.begin());
+    auto db = micnote::store::Db::Open(dir / "data" / "micnote.db", k).value();
+    micnote::store::Device d;
+    d.device_id.fill(std::byte{1});
+    d.paired_at = 1;
+    micnote::store::StoredRecording r;
+    r.device = micnote::store::UpsertDevice(db, d).value();
+    r.rec_id = 1;
+    r.duration_ms = 5000;
+    r.mnr_path = "rec/a.mnr";
+    r.created_at = 1;
+    ASSERT_TRUE(micnote::store::InsertRecording(db, r));
+  }
+
+  // A manifest naming `file` (bytes long) as the speech model, and Silero
+  // as the VAD model when `vad`.
+  static std::string Manifest(const std::string &file, std::uintmax_t bytes, bool vad) {
+    std::string m = R"({"version":1,"models":[
+      {"id":"tiny","kind":"asr","url":"https://x/)" +
+                    file + R"(","sha256":")" + std::string(64, '0') + R"(","bytes":)" +
+                    std::to_string(bytes) + R"(,"classes":["desktop"]})";
+    if (vad) {
+      m += R"(,{"id":"silero","kind":"vad","url":"https://x/ggml-silero-v6.2.0.bin",
+        "sha256":")" +
+           std::string(64, '0') + R"(","bytes":885098,"classes":["desktop"]})";
+    }
+    m += R"(],"defaults":[{"class":"desktop","asr":"tiny")";
+    m += vad ? R"(,"vad":"silero"}]})" : "}]}";
+    return m;
+  }
+};
+
+}  // namespace
+
+// transcribe's options, and each way it refuses.
+TEST(Whisper, CliTranscribeOptionsAndRefusals) {
+  REQUIRE_MODEL();
+  CliScene s;
+  const std::string model = ModelPath();
+  const std::string file = std::string(MICNOTE_TESTVECTORS_DIR) + "/rec_two_hosts.mnr";
+  const std::string key = (s.dir / "host.key").string();
+
+  // A language, beam search, an explicit key.
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--model", model, "--language", "en", "--beam",
+                   "2", "--key", key}),
+            0)
+      << s.err.str();
+  for (const char *beam : {"0", "x", "1x"}) {
+    EXPECT_EQ(s.Run({"transcribe", "--file", file, "--model", model, "--beam", beam}), 2) << beam;
+    EXPECT_EQ(s.Run({"transcribe", "--recording", "1", "--model", model, "--beam", beam}), 2);
+  }
+  // Keys: none where it's looked for, or one that isn't a key.
+  EXPECT_NE(
+      s.Run({"transcribe", "--file", file, "--model", model, "--key", (s.dir / "nokey").string()}),
+      0);
+  std::ofstream(s.dir / "junk.key") << "not a key";
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--model", model, "--key",
+                   (s.dir / "junk.key").string()}),
+            1);
+  // A file that isn't there, or isn't a recording.
+  EXPECT_EQ(s.Run({"transcribe", "--file", (s.dir / "none.mnr").string(), "--model", model}), 1);
+  EXPECT_NE(s.err.str().find("can't read"), std::string::npos) << s.err.str();
+  EXPECT_EQ(s.Run({"transcribe", "--file", key, "--model", model}), 1);
+  EXPECT_NE(s.err.str().find("can't decrypt"), std::string::npos) << s.err.str();
+  // Options given twice, or without a value.
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--file", file}), 2);
+  EXPECT_EQ(s.Run({"transcribe", "--file"}), 2);
+
+  // The registry's model with no VAD model in the manifest, or one that
+  // isn't downloaded; --vad given anyway; a GPU machine asked for the CPU.
+  fs::create_symlink(fs::absolute(model), s.dir / "models" / "ggml-tiny.en.bin");
+  const auto bytes = fs::file_size(model);
+  s.env.manifest_json = CliScene::Manifest("ggml-tiny.en.bin", bytes, false);
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--beam", "1"}), 0) << s.err.str();
+  EXPECT_EQ(s.out.str().find(", VAD)"), std::string::npos) << s.out.str();
+  s.env.manifest_json = CliScene::Manifest("ggml-tiny.en.bin", bytes, true);
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--beam", "1"}), 0) << s.err.str();
+  EXPECT_EQ(s.out.str().find(", VAD)"), std::string::npos) << "Silero isn't downloaded";
+  EXPECT_EQ(
+      s.Run({"transcribe", "--file", file, "--beam", "1", "--vad", MICNOTE_WHISPER_VAD_MODEL}), 0)
+      << s.err.str();
+  EXPECT_NE(s.out.str().find(", VAD)"), std::string::npos) << s.out.str();
+  s.env.device = micnote::models::Device{.gpu = true};
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--beam", "1", "--backend", "cpu"}), 0)
+      << s.err.str();
+  EXPECT_NE(s.out.str().find(" on cpu)"), std::string::npos) << s.out.str();
+  s.env.device.reset();
+
+  // transcribe --recording: no model, a model that won't load, no store, a
+  // store that won't open.
+  s.Store();
+  EXPECT_EQ(s.Run({"transcribe", "--recording", "1", "--models", (s.dir / "data").string()}), 1);
+  std::ofstream(s.dir / "junk.bin") << "not a model";
+  EXPECT_EQ(s.Run({"transcribe", "--recording", "1", "--model", (s.dir / "junk.bin").string()}), 1);
+  EXPECT_NE(s.err.str().find("isn't a whisper model"), std::string::npos) << s.err.str();
+  s.env.data_dir.clear();
+  EXPECT_EQ(s.Run({"transcribe", "--recording", "1", "--model", model}), 1);
+  s.env.data_dir = s.dir / "data";
+  EXPECT_EQ(s.Run({"transcribe", "--recording", "1", "--model", model, "--data", key}), 1)
+      << "a file, not a folder";
+
+  // A GPU machine with the default backend; a manifest with no speech model;
+  // a model that won't load with --vad given; keys in a folder that's a
+  // file; a recording ID with junk after it.
+  s.env.device = micnote::models::Device{.gpu = true};
+  s.env.manifest_json = CliScene::Manifest("ggml-tiny.en.bin", bytes, false);
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--beam", "1"}), 0) << s.err.str();
+  s.env.device.reset();
+  s.env.manifest_json = R"({"version":1,"models":[],"defaults":[{"class":"desktop"}]})";
+  EXPECT_EQ(s.Run({"transcribe", "--file", file}), 1);
+  EXPECT_NE(s.err.str().find("no speech model"), std::string::npos) << s.err.str();
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--model", (s.dir / "junk.bin").string(), "--vad",
+                   MICNOTE_WHISPER_VAD_MODEL}),
+            1);
+  EXPECT_NE(s.err.str().find("isn't a VAD model"), std::string::npos) << s.err.str();
+  EXPECT_NE(s.Run({"transcribe", "--file", file, "--model", model, "--key",
+                   (s.dir / "junk.key" / "host.key").string()}),
+            0);
+  EXPECT_EQ(s.Run({"transcribe", "--recording", "1x", "--model", model}), 2);
+  // No home folder for the default key, and no --key.
+  s.env.default_key.clear();
+  EXPECT_EQ(s.Run({"transcribe", "--file", file, "--model", model}), 1);
+  s.env.default_key = s.dir / "host.key";
+  // run with a backend this machine has.
+  s.env.wait = [](std::chrono::milliseconds) { return false; };
+  s.Run({"run", "--usb", "nowhere", "--backend", "cpu", "--models", (s.dir / "models").string()});
+  EXPECT_EQ(s.err.str().find("--backend"), std::string::npos) << s.err.str();
+  s.env.wait = [](std::chrono::milliseconds) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return true;
+  };
+
+  // The store failing at each of its calls while a recording is
+  // transcribed: an error, never a crash.
+  for (int n = 1; n < 400; ++n) {
+    micnote::store::Db::FailAfter(n);
+    const int r = s.Run({"transcribe", "--recording", "1", "--model", model, "--beam", "1"});
+    micnote::store::Db::FailAfter(0);
+    if (r == 0) {
+      break;
+    }
+    EXPECT_EQ(r, 1) << n;
+  }
+
+  // The engine `run` builds from the registry: a bad manifest, no model, or
+  // a model file of the right size that isn't one.
+  s.env.manifest_json = "{";
+  EXPECT_FALSE(micnote::cli::RegistryEngine(s.env, s.dir / "models", "auto"));
+  s.env.manifest_json = CliScene::Manifest("ggml-tiny.en.bin", bytes, false);
+  EXPECT_FALSE(micnote::cli::RegistryEngine(s.env, s.dir / "data", "auto"));
+  {
+    std::ofstream junk(s.dir / "models" / "junk.bin");
+    junk << std::string(64, 'x');
+  }
+  s.env.manifest_json = CliScene::Manifest("junk.bin", 64, false);
+  const auto factory = micnote::cli::RegistryEngine(s.env, s.dir / "models", "cpu");
+  ASSERT_TRUE(factory);
+  EXPECT_FALSE((*factory)()) << "loads on the first job, and fails";
+  // A good one loads once and is kept.
+  s.env.manifest_json = CliScene::Manifest("ggml-tiny.en.bin", bytes, false);
+  const auto good = micnote::cli::RegistryEngine(s.env, s.dir / "models", "cpu");
+  ASSERT_TRUE(good);
+  const auto first = (*good)();
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->get(), (*good)()->get());
+}

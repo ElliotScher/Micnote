@@ -87,6 +87,8 @@ west build -b nrf5340dk/nrf5340/cpuapp firmware/app -d build/fw-dk-release -- -D
 west twister -T firmware/tests -p native_sim   # unit tests, run as a Linux process
 ```
 
+Every part of the project is held to 100% test coverage; [Testing and coverage](testing.md) has the commands to check each one.
+
 Add `-p` to a `west build` to start from a clean build directory. Each build writes `build/<dir>/app/compile_commands.json` for editors.
 
 **Flashing and USB access:**
@@ -102,16 +104,27 @@ Clone the pinned release and put its `bin/` on `PATH`:
 git clone --depth 1 --branch <FLUTTER_VERSION> https://github.com/flutter/flutter.git ~/.local/share/flutter
 ```
 
-The Linux desktop build also needs clang, GTK 3, libsecret and liblzma development packages. iOS and macOS builds need Xcode and CocoaPods.
+The Linux desktop build also needs clang, GTK 3, libsecret and liblzma development packages, and libmpv to play recordings (it isn't needed to build, but the app's tests play audio through it; on NixOS the app finds it in your profile). iOS and macOS builds need Xcode and CocoaPods.
 
 **Running and testing the app**, from `app/`:
 
 ```sh
 flutter run -d linux                         # or macos, windows, an Android device
-flutter test                                 # widget tests, against the real libmicnote
+flutter test --branch-coverage               # widget tests; coverage in coverage/lcov.info
 (cd packages/micnote_core && dart test)      # the bindings on their own
 (cd packages/micnote_core && dart run tool/ffigen.dart)   # after changing core/include/micnote.h
 ```
+
+**Connecting Gmail and Outlook** needs the project's OAuth client IDs, given when building (`flutter run` takes the same flags). Without them the app builds and runs, and Settings says those providers aren't set up; IMAP/SMTP accounts need nothing:
+
+```sh
+flutter run -d linux \
+  --dart-define=MICNOTE_GOOGLE_CLIENT_ID=<id> \
+  --dart-define=MICNOTE_GOOGLE_CLIENT_SECRET=<secret> \
+  --dart-define=MICNOTE_MICROSOFT_CLIENT_ID=<id>
+```
+
+Google's "secret" for a desktop client isn't confidential (Google says so; PKCE protects the sign-in), but keep it out of the repository anyway. Tests never use real IDs or reach a real service.
 
 Every build runs `packages/micnote_core/hook/build.dart`, which builds `core/` with CMake for the target, so `cmake` and `ninja` must be on `PATH` (Windows gets both from Visual Studio). On Linux the hook compiles with the `clang` Flutter finds on `PATH`, which must handle C++23 (`CLANG_MIN`, with libstdc++ 14).
 

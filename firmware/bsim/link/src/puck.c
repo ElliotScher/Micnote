@@ -18,6 +18,7 @@
 
 #include "babblekit/testcase.h"
 #include "ble.h"
+#include "ble_internal.h"
 #include "hosts.h"
 #include "keys.h"
 #include "recstore.h"
@@ -116,7 +117,20 @@ void puck_main(void)
     memcpy(cfg.device_info.device_id, puck_device_id, 8);
     strcpy(cfg.device_info.board, "nrf52_bsim");
     TEST_ASSERT(mn_ble_init(&cfg) == 0, "ble init");
+    /* The module's own refusals and getters, before any host (for
+     * docs/testing.md's coverage). */
+    TEST_ASSERT(mn_ble_init(&cfg) != 0, "a second init is refused");
+    TEST_ASSERT(mn_ble_transport() == MN_BLE_NONE, "no transport yet");
+    mn_ble_pair_cancel();     /* nothing to cancel: nothing happens */
+    mn_ble_l2cap_state(true); /* no connection: the parameter work finds none */
     mn_ble_status_set(&status);
+    uint8_t value[MN_BLE_STATUS_LEN];
+    uint8_t want[MN_BLE_STATUS_LEN];
+
+    mn_gatt_status_value(value);
+    mn_ble_status_encode(&status, want);
+    TEST_ASSERT(memcmp(value, want, sizeof(want)) == 0, "the status value");
+    TEST_ASSERT(mn_ble_advertise(MN_ADV_OFF, false) == 0, "advertising off");
     TEST_ASSERT(mn_ble_advertise(MN_ADV_FAST, true) == 0, "advertise");
     TEST_PRINT("puck: advertising, psm 0x%04x", mn_ble_psm());
 
@@ -128,6 +142,12 @@ void puck_main(void)
         k_msleep(20);
         const bool connected = mn_ble_connected();
 
+        if (connected && !was_connected) {
+            /* Connected: nothing to advertise for, and a status change
+             * reaches the host at once. */
+            TEST_ASSERT(mn_ble_advertise(MN_ADV_FAST, true) == -EBUSY, "advertise while connected");
+            mn_ble_status_set(&status);
+        }
         if (was_connected && !connected) {
             /* As main.c will after a sync: slow advertising, so the host
              * can come back; FAST again for the next test step. */

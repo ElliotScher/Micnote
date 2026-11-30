@@ -1,13 +1,15 @@
 # proto/gen must be exactly what the pinned nanopb generator produces from
 # micnote.proto + micnote.options. proto/regen.py runs on Linux and on
-# Windows (CRLF checkouts), its unit tests must cover 100% of it
-# (pyproject.toml), and ruff lints the repo's Python tooling.
+# Windows (CRLF checkouts). Its unit tests, and tools/coverage_gate.py's,
+# must cover 100% of them (pyproject.toml), and ruff lints the repo's Python
+# tooling.
 name: proto
 
 on:
   push:
     paths:
       - proto/**
+      - tools/*.py
       - tools/versions.env
       - pyproject.toml
       - .gitattributes
@@ -15,6 +17,7 @@ on:
   pull_request:
     paths:
       - proto/**
+      - tools/*.py
       - tools/versions.env
       - pyproject.toml
       - .gitattributes
@@ -42,6 +45,7 @@ jobs:
         run: |
           coverage_version="$(sed -n 's/^COVERAGE_VERSION=\([^[:space:]#]*\).*/\1/p' tools/versions.env)"
           pipx run --spec "coverage==$coverage_version" coverage run -m unittest discover -v -s proto -p "test_*.py"
+          pipx run --spec "coverage==$coverage_version" coverage run -a -m unittest discover -v -s tools -p "test_*.py"
           pipx run --spec "coverage==$coverage_version" coverage report
 
   ruff:

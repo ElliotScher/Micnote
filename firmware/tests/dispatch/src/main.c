@@ -16,6 +16,7 @@
 #include <psa/crypto.h>
 
 #include "dispatch.h"
+#include "faults.h"
 #include "framing.h"
 #include "hosts.h"
 #include "keys.h"
@@ -976,4 +977,410 @@ ZTEST(dispatch, test_send_failure_is_returned)
 
     send_result = -EIO;
     zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);
+}
+
+/* ---- every failure on the puck's side (../common/faults.h) ------------- */
+
+/*
+ * As in tests/recstore: each scenario runs once per PSA, file or settings
+ * call it makes, with that call failing. The host gets errors, never a hang
+ * or garbage; then, with the fault cleared, a new session works as before.
+ * These helpers don't assert, since a fault can end a scenario anywhere.
+ */
+
+static void quiet_send(pb_size_t tag)
+{
+    req.req_id = next_req_id++;
+    req.which_body = tag;
+    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+
+    if (n > 0) {
+        (void)mn_link_rx(&link, wire, (size_t)n);
+    }
+}
+
+/* The next response, or NULL when there are none. */
+static micnote_v1_Frame *quiet_next(void)
+{
+    for (;;) {
+        const int got = mn_framer_next(&host_framer, &resp);
+
+        if (got < 0) {
+            return NULL;
+        }
+        if (got == 1) {
+            return &resp;
+        }
+        if (read_pos >= sent_len) {
+            return NULL;
+        }
+        read_pos += mn_framer_push(&host_framer, &sent[read_pos], sent_len - read_pos);
+    }
+}
+
+static void drain(void)
+{
+    while (quiet_next() != NULL) {
+    }
+}
+
+/* Hello and Auth as host_a; false if the puck didn't let it in. */
+static bool quiet_session(void)
+{
+    uint8_t n_d[16];
+
+    memset(&req, 0, sizeof(req));
+    req.body.hello.proto_version = 1;
+    memcpy(req.body.hello.host_id, host_id, 8);
+    memcpy(req.body.hello.host_nonce, n_h, sizeof(n_h));
+    quiet_send(micnote_v1_Frame_hello_tag);
+    const micnote_v1_Frame *r = quiet_next();
+
+    if (r == NULL || r->which_body != micnote_v1_Frame_hello_ack_tag) {
+        drain();
+        return false;
+    }
+    memcpy(n_d, r->body.hello_ack.device_nonce, 16);
+    drain();
+    memset(&req, 0, sizeof(req));
+    if (mn_pair_proof(mn_hosts_link_key(0), MN_PROOF_HOST, n_h, n_d, req.body.auth.host_proof) !=
+        0) {
+        return false;
+    }
+    quiet_send(micnote_v1_Frame_auth_tag);
+    r = quiet_next();
+    const bool ok = r != NULL && r->which_body == micnote_v1_Frame_ok_tag;
+
+    drain();
+    return ok;
+}
+
+static void run_session(void)
+{
+    if (!quiet_session()) {
+        return;
+    }
+    memset(&req, 0, sizeof(req));
+    req.body.set_time.unix_ms = 1763800000000ULL;
+    quiet_send(micnote_v1_Frame_set_time_tag);
+    memset(&req, 0, sizeof(req));
+    quiet_send(micnote_v1_Frame_get_status_tag);
+    memset(&req, 0, sizeof(req));
+    quiet_send(micnote_v1_Frame_list_recordings_tag);
+    memset(&req, 0, sizeof(req));
+    quiet_send(micnote_v1_Frame_list_hosts_tag);
+    drain();
+}
+
+static uint8_t ack_sha[32];
+
+static void run_fetch_and_ack(void)
+{
+    if (!quiet_session()) {
+        return;
+    }
+    memset(&req, 0, sizeof(req));
+    req.body.fetch.recording_id = 0x0000000100000001ULL;
+    quiet_send(micnote_v1_Frame_fetch_tag);
+    drain();
+    memset(&req, 0, sizeof(req));
+    req.body.ack.recording_id = 0x0000000100000001ULL;
+    memcpy(req.body.ack.sha256, ack_sha, 32);
+    quiet_send(micnote_v1_Frame_ack_tag);
+    drain();
+}
+
+static void run_pairing(void)
+{
+    memset(&req, 0, sizeof(req));
+    req.body.hello.proto_version = 1;
+    memcpy(req.body.hello.host_id, b_id, 8);
+    memcpy(req.body.hello.host_nonce, n_h, sizeof(n_h));
+    quiet_send(micnote_v1_Frame_hello_tag);
+    drain();
+    memset(&req, 0, sizeof(req));
+    memcpy(req.body.pair_begin.host_pub, b_pub, 32);
+    strcpy(req.body.pair_begin.host_name, "laptop");
+    quiet_send(micnote_v1_Frame_pair_begin_tag);
+    drain();
+    memset(&req, 0, sizeof(req));
+    req.body.pair_confirm.user_confirmed = true;
+    quiet_send(micnote_v1_Frame_pair_confirm_tag);
+    drain();
+}
+
+static void run_unpair(void)
+{
+    if (!quiet_session()) {
+        return;
+    }
+    memset(&req, 0, sizeof(req));
+    memcpy(req.body.unpair.host_id, host_id, 8);
+    quiet_send(micnote_v1_Frame_unpair_tag);
+    drain();
+}
+
+static void fresh_link(void)
+{
+    mn_fault_clear();
+    after_each(NULL);
+    before_each(NULL);
+    memset(n_h, 0x5A, sizeof(n_h));
+}
+
+static void prepare_recordings(void)
+{
+    record(0x0000000100000001ULL, 300, true);
+    record(0x0000000100000002ULL, 30, false);
+    const size_t size = read_file(0x0000000100000001ULL, ".mnr");
+    size_t len;
+
+    zassert_equal(psa_hash_compute(PSA_ALG_SHA_256, file_buf, size, ack_sha, 32, &len),
+                  PSA_SUCCESS);
+}
+
+static void prepare_pairing(void)
+{
+    make_host_b();
+    window_open = true;
+}
+
+static const char *const calls[] = {
+    "psa_import_key",
+    "psa_generate_key",
+    "psa_export_public_key",
+    "psa_raw_key_agreement",
+    "psa_key_derivation_setup",
+    "psa_key_derivation_input_bytes",
+    "psa_key_derivation_input_key",
+    "psa_key_derivation_output_key",
+    "psa_key_derivation_output_bytes",
+    "psa_aead_encrypt",
+    "psa_aead_decrypt",
+    "psa_hash_compute",
+    "psa_hash_setup",
+    "psa_hash_update",
+    "psa_hash_finish",
+    "psa_generate_random",
+    "psa_get_key_attributes",
+    "psa_copy_key",
+    "psa_mac_compute",
+    "psa_mac_verify",
+    "fs_open",
+    "fs_read",
+    "fs_write",
+    "fs_seek",
+    "fs_sync",
+    "fs_stat",
+    "fs_opendir",
+    "fs_readdir",
+    "fs_unlink",
+    "fs_rename",
+    "settings_save_one",
+    "settings_delete",
+};
+
+static void sweep(void (*prepare)(void), void (*run)(void))
+{
+    for (size_t i = 0; i < ARRAY_SIZE(calls); i++) {
+        const char *fn = calls[i];
+
+        for (int nth = 1;; nth++) {
+            fresh_link();
+            if (prepare != NULL) {
+                prepare();
+            }
+            mn_fault_status(fn, nth,
+                            strncmp(fn, "psa_", 4) == 0 ? PSA_ERROR_STORAGE_FAILURE : -EIO);
+            run();
+            const bool fired = mn_fault_fired();
+
+            mn_fault_clear();
+            /* The puck still answers a new session. */
+            mn_link_close(&link);
+            mn_link_init(&link, &cfg, capture, NULL);
+            mn_framer_init(&host_framer);
+            sent_len = 0;
+            read_pos = 0;
+            zassert_true(mn_hosts_find(host_id) < 0 || quiet_session(), "%s %d", fn, nth);
+            if (!fired) {
+                break;
+            }
+            zassert_true(nth < 500, "%s: no end", fn);
+        }
+    }
+}
+
+ZTEST(dispatch, test_zz_faults_in_a_session)
+{
+    sweep(prepare_recordings, run_session);
+}
+
+ZTEST(dispatch, test_zz_faults_fetching_and_acking)
+{
+    sweep(prepare_recordings, run_fetch_and_ack);
+}
+
+ZTEST(dispatch, test_zz_faults_pairing)
+{
+    sweep(prepare_pairing, run_pairing);
+}
+
+ZTEST(dispatch, test_zz_faults_unpairing)
+{
+    sweep(NULL, run_unpair);
+}
+
+/* A link with none of the optional callbacks: it works without them. */
+ZTEST(dispatch, test_no_callbacks)
+{
+    static const struct mn_link_config bare_cfg = {.rec_dir = DIR};
+    static struct mn_link_config window_only;
+
+    mn_link_close(&link);
+    mn_link_init(&link, &bare_cfg, capture, NULL);
+    hello();
+    memset(&req, 0, sizeof(req));
+    req.body.set_time.unix_ms = 1763800000000ULL;
+    send_request(micnote_v1_Frame_set_time_tag);
+    zassert_equal(next()->which_body, micnote_v1_Frame_ok_tag);
+    zassert_equal(time_set, 0, "nowhere to set it");
+    memset(&req, 0, sizeof(req));
+    send_request(micnote_v1_Frame_get_status_tag);
+    zassert_equal(next()->which_body, micnote_v1_Frame_device_status_tag);
+
+    /* No way to open a pairing window: a new host is turned away. */
+    make_host_b();
+    mn_link_close(&link);
+    mn_link_init(&link, &bare_cfg, capture, NULL);
+    memset(&req, 0, sizeof(req));
+    req.body.hello.proto_version = 1;
+    memcpy(req.body.hello.host_id, b_id, 8);
+    send_request(micnote_v1_Frame_hello_tag);
+    zassert_equal(next()->which_body, micnote_v1_Frame_error_tag);
+
+    /* A window, but no colours to show and no fallback key: pairing works. */
+    window_only = (struct mn_link_config){.rec_dir = DIR, .pairing_open = pairing_open};
+    window_only.device_info = cfg.device_info;
+    window_open = true;
+    mn_link_close(&link);
+    mn_link_init(&link, &window_only, capture, NULL);
+    uint8_t n_d[16];
+
+    begin_pairing_b(n_d);
+    confirm(true);
+    zassert_ok(mn_link_pair_press(&link));
+    zassert_equal(next()->which_body, micnote_v1_Frame_pair_done_tag);
+    zassert_true(mn_hosts_find(b_id) >= 0);
+    zassert_equal(sas_shown + sas_cleared, 0);
+}
+
+/* Each odd turn in pairing, one at a time. */
+ZTEST(dispatch, test_pairing_odd_turns)
+{
+    uint8_t n_d[16];
+
+    make_host_b();
+    window_open = true;
+
+    /* Auth from a host that isn't paired. */
+    hello_as(b_id);
+    memset(&req, 0, sizeof(req));
+    send_request(micnote_v1_Frame_auth_tag);
+    expect_error(micnote_v1_ErrorCode_ERROR_CODE_BAD_STATE);
+
+    /* A low-order public key: refused as a bad request. */
+    mn_link_close(&link);
+    mn_link_init(&link, &cfg, capture, NULL);
+    hello_as(b_id);
+    memset(&req, 0, sizeof(req));
+    send_request(micnote_v1_Frame_pair_begin_tag); /* host_pub all zeros */
+    expect_error(micnote_v1_ErrorCode_ERROR_CODE_BAD_REQUEST);
+
+    /* The button before the host confirmed: nothing yet. Status says
+     * pairing while the window is open. */
+    mn_link_close(&link);
+    mn_link_init(&link, &cfg, capture, NULL);
+    begin_pairing_b(n_d);
+    zassert_equal(mn_link_pair_press(&link), -EALREADY);
+    /* Cancelled while the confirm waits: the host is told. */
+    confirm(true);
+    zassert_ok(mn_link_pair_cancel(&link));
+    expect_error(micnote_v1_ErrorCode_ERROR_CODE_BAD_STATE);
+
+    /* Confirmed, but the hosts filled up meanwhile. */
+    mn_link_close(&link);
+    mn_link_init(&link, &cfg, capture, NULL);
+    begin_pairing_b(n_d);
+    confirm(true);
+    fill_slots();
+    zassert_ok(mn_link_pair_press(&link));
+    expect_error(micnote_v1_ErrorCode_ERROR_CODE_HOSTS_FULL);
+}
+
+ZTEST(dispatch, test_pairing_storage_fails_at_the_press)
+{
+    uint8_t n_d[16];
+
+    make_host_b();
+    window_open = true;
+    begin_pairing_b(n_d);
+    confirm(true);
+    /* The 1st save is PSA's for the copied key; the 2nd the host record. */
+    mn_fault_status("settings_save_one", 2, -EIO);
+    zassert_ok(mn_link_pair_press(&link));
+    mn_fault_clear();
+    expect_error(micnote_v1_ErrorCode_ERROR_CODE_STORAGE);
+    zassert_true(mn_hosts_find(b_id) < 0);
+}
+
+ZTEST(dispatch, test_status_while_pairing_is_open)
+{
+    hello();
+    window_open = true;
+    memset(&req, 0, sizeof(req));
+    send_request(micnote_v1_Frame_get_status_tag);
+    const micnote_v1_Frame *r = next();
+
+    zassert_equal(r->body.device_status.state, micnote_v1_DeviceState_DEVICE_STATE_PAIRING);
+}
+
+/* The transport failing while chunks stream out: the fetch stops there. */
+ZTEST(dispatch, test_fetch_when_sending_fails)
+{
+    record(0x0000000100000001ULL, 300, true);
+    hello();
+    memset(&req, 0, sizeof(req));
+    req.body.fetch.recording_id = 0x0000000100000001ULL;
+    send_result = -EIO;
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_fetch_tag;
+    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+
+    zassert_true(n > 0);
+    zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);
+    send_result = 0;
+}
+
+/* The derivation failing for a reason other than a bad key: a storage
+ * error. And a cancel before the host confirmed: nothing to answer. */
+ZTEST(dispatch, test_pairing_derive_fails_and_early_cancel)
+{
+    make_host_b();
+    window_open = true;
+    hello_as(b_id);
+    memset(&req, 0, sizeof(req));
+    memcpy(req.body.pair_begin.host_pub, b_pub, 32);
+    mn_fault_status("psa_raw_key_agreement", 1, PSA_ERROR_HARDWARE_FAILURE);
+    send_request(micnote_v1_Frame_pair_begin_tag);
+    mn_fault_clear();
+    expect_error(micnote_v1_ErrorCode_ERROR_CODE_STORAGE);
+
+    uint8_t n_d[16];
+
+    mn_link_close(&link);
+    mn_link_init(&link, &cfg, capture, NULL);
+    begin_pairing_b(n_d);
+    zassert_ok(mn_link_pair_cancel(&link));
+    zassert_true(nothing_more(), "no confirm was waiting");
 }

@@ -69,8 +69,9 @@ static int send_tx(struct mn_link *l)
 {
     const int n = mn_frame_encode(&tx, tx_buf, sizeof(tx_buf));
 
-    if (n < 0) {
-        return n;
+    /* tx_buf holds the largest frame, so encoding can't fail. */
+    if (n < 0) {  /* GCOVR_EXCL_BR_LINE */
+        return n; /* GCOVR_EXCL_LINE */
     }
     return l->send(tx_buf, (size_t)n, l->send_ctx);
 }
@@ -177,9 +178,15 @@ static int on_pair_begin(struct mn_link *l, const micnote_v1_PairBegin *req)
 
     if (ret != 0) {
         end_pairing(l);
-        return send_error(l, rx.req_id,
-                          ret == -EINVAL ? micnote_v1_ErrorCode_ERROR_CODE_BAD_REQUEST
-                                         : micnote_v1_ErrorCode_ERROR_CODE_STORAGE);
+        /* GCOVR_EXCL_BR_START: both codes are tested; -Os makes the choice
+         * one conditional move, which gcov counts as a branch with a side no
+         * input takes. */
+        const micnote_v1_ErrorCode code = ret == -EINVAL
+                                              ? micnote_v1_ErrorCode_ERROR_CODE_BAD_REQUEST
+                                              : micnote_v1_ErrorCode_ERROR_CODE_STORAGE;
+        /* GCOVR_EXCL_BR_STOP */
+
+        return send_error(l, rx.req_id, code);
     }
     memcpy(l->host_pub, req->host_pub, 32);
     strncpy(l->host_name, req->host_name, sizeof(l->host_name) - 1);

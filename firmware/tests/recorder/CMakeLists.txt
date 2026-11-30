@@ -19,3 +19,7 @@ target_sources(app PRIVATE
   ${MICNOTE_APP_SRC}/crypto/wrap.c
   ${MICNOTE_APP_SRC}/crypto/aead.c
 )
+
+# Failing or stalling calls on purpose (../common/faults.h).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../common/faults.cmake)
+micnote_faults(psa fs opus)

@@ -8,6 +8,7 @@
 #include "jobs/plan_job.hpp"
 #include "planner/action_validator.hpp"
 #include "planner/diff.hpp"
+#include "planner/grammar.hpp"
 #include "store/repos.hpp"
 
 namespace micnote::jobs {
@@ -186,9 +187,19 @@ JobResult RunCloudDraft(JobContext &ctx, const CloudDeps &deps) {
   store::DbResult<void> db_ok;
   ctx.WithDb([&](store::Db &db) {
     if (!outcome) {
+      // The user's own fields (their attachments) stay.
+      auto previous = store::CurrentDraft(db, *ref);
+      if (!previous) {
+        db_ok = std::unexpected(previous.error());
+        return;
+      }
+      json draft = result->draft;
+      if (*previous) {
+        planner::KeepUserOnly(draft, json::parse(**previous, nullptr, false));
+      }
       auto a = store::AddDraftRevision(
           db, *ref, p.item.intent->connector, p.item.intent->type, "planner_cloud",
-          result->draft.dump(-1, ' ', false, json::error_handler_t::replace), ctx.Now());
+          draft.dump(-1, ' ', false, json::error_handler_t::replace), ctx.Now());
       if (!a) {
         db_ok = std::unexpected(a.error());
         return;

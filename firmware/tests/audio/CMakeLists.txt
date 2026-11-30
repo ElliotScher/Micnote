@@ -13,3 +13,7 @@ target_sources(app PRIVATE
   ${MICNOTE_APP_SRC}/audio/encoder.c
   ${MICNOTE_APP_SRC}/audio/pipeline.c
 )
+
+# Failing Opus calls on purpose, for the encoder's error paths (../common/faults.h).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../common/faults.cmake)
+micnote_faults(opus)

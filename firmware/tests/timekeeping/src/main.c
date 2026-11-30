@@ -2,6 +2,7 @@
 #include <zephyr/settings/settings.h>
 #include <zephyr/ztest.h>
 
+#include "faults.h"
 #include "timekeeping.h"
 
 #define T0 1700000000000ULL /* 2023-11-14, in Unix ms */
@@ -181,3 +182,14 @@ ZTEST(time, test_clock_runs)
 }
 
 ZTEST_SUITE(time, NULL, setup, wipe, NULL, NULL);
+
+ZTEST(time, test_boot_count_storage_fails)
+{
+    mn_fault_status("settings_load_subtree_direct", 1, -EIO);
+    zassert_equal(mn_time_init(), -EIO);
+    zassert_equal(mn_time_next_rec_id(), 0, "no boot count: no IDs");
+    mn_fault_status("settings_save_one", 1, -ENOSPC);
+    zassert_equal(mn_time_init(), -ENOSPC);
+    zassert_equal(mn_time_next_rec_id(), 0);
+    mn_fault_clear();
+}

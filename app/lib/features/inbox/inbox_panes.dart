@@ -1,9 +1,10 @@
 // The inbox's three panes: the recordings, what was said in one, and the
-// actions drafted from it. Reading only; editing and confirming come with
-// the action framework (stage 4 PR 3).
+// actions drafted from it, to edit, confirm and run (stage 4 PR 3).
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../actions/action.dart';
+import '../../actions/action_card.dart';
 import '../../state/providers.dart';
 import 'player.dart';
 
@@ -235,48 +236,11 @@ class ActionsPane extends ConsumerWidget {
                 )
               : ListView(
                   padding: const EdgeInsets.all(8),
-                  children: [for (final a in list) _ActionCard(action: a)],
+                  children: [
+                    for (final a in list) ActionCard(action: ActionView(a)),
+                  ],
                 ),
         );
-  }
-}
-
-class _ActionCard extends StatelessWidget {
-  const _ActionCard({required this.action});
-
-  final Map<String, Object?> action;
-
-  @override
-  Widget build(BuildContext context) {
-    final draft = action['draft'] as Map<String, Object?>? ?? const {};
-    final params = draft['params'] as Map<String, Object?>? ?? const {};
-    final missing = (draft['missing_fields'] as List<Object?>? ?? const [])
-        .cast<String>();
-    final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${action['connector']}.${action['type']}',
-              style: theme.textTheme.titleSmall,
-            ),
-            const SizedBox(height: 4),
-            for (final MapEntry(:key, :value) in params.entries)
-              Text('$key: ${value is String ? value : '$value'}'),
-            if (missing.isNotEmpty)
-              Text(
-                'Still needed: ${missing.join(', ')}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.error,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
   }
 }
 

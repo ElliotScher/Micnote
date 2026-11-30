@@ -1,7 +1,8 @@
 # Flutter app (stage 0b onward):
 # - check: micnote_core (analyze, test, bindings regenerate without a diff)
 #   and the app (format, analyze, widget tests). Tests run the build hook, so
-#   they call the real libmicnote built for Linux.
+#   they call the real libmicnote built for Linux. Both must cover 100% of
+#   their lines and branches (tools/coverage_gate.py, docs/testing.md).
 # - build: the app for every platform. Each build runs micnote_core's
 #   hook/build.dart, which builds core/ with CMake for that target. The Linux
 #   bundle is then started under Xvfb to check it loads libmicnote.
@@ -15,6 +16,7 @@ on:
   push:
     paths:
       - app/**
+      - tools/coverage_gate.py
       - core/**
       - proto/**
       - models/manifest.json
@@ -23,6 +25,7 @@ on:
   pull_request:
     paths:
       - app/**
+      - tools/coverage_gate.py
       - core/**
       - proto/**
       - models/manifest.json
@@ -59,11 +62,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # libclang for ffigen; clang 20 and ninja for the build hook.
+      # libclang for ffigen; clang 20 and ninja for the build hook; libmpv
+      # for the test that plays through the real media_kit player.
       - name: Install tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ninja-build clang-20 libclang-20-dev
+          sudo apt-get install -yq ninja-build clang-20 libclang-20-dev libmpv-dev
           echo /usr/lib/llvm-20/bin >>"$GITHUB_PATH"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -76,7 +80,14 @@ jobs:
           dart pub get
           dart format --output=none --set-exit-if-changed lib test hook tool
           dart analyze --fatal-infos
-          dart test
+          dart test --coverage-path=coverage/lcov.info --branch-coverage
+      # bindings.dart is ffigen's output, checked by the next step instead.
+      - name: micnote_core covers 100% of lines and branches
+        run: >
+          python3 tools/coverage_gate.py
+          --root app/packages/micnote_core --src lib --src hook
+          --exclude lib/src/bindings.dart
+          app/packages/micnote_core/coverage/lcov.info
       - name: Bindings match core/include/micnote.h
         working-directory: app/packages/micnote_core
         run: |
@@ -88,7 +99,9 @@ jobs:
           flutter pub get
           dart format --output=none --set-exit-if-changed lib test
           flutter analyze --fatal-infos
-          flutter test
+          flutter test --branch-coverage
+      - name: The app covers 100% of lines and branches
+        run: python3 tools/coverage_gate.py --root app --src lib app/coverage/lcov.info
 
   build:
     name: build (${{ matrix.platform }})

@@ -11,3 +11,7 @@ target_sources(app PRIVATE
   ${MICNOTE_APP_SRC}/crypto/wrap.c
   ${MICNOTE_APP_SRC}/storage/hosts.c
 )
+
+# Failing PSA calls on purpose, for the error paths (../common/faults.h).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../common/faults.cmake)
+micnote_faults(psa settings)

@@ -15,6 +15,7 @@
 
 #include <psa/crypto.h>
 
+#include "faults.h"
 #include "hosts.h"
 #include "pairing.h"
 #include "wrap.h"
@@ -265,4 +266,121 @@ ZTEST(pairing, test_hosts_full_and_repair)
     for (int i = 0; i < MN_HOSTS_MAX; i++) {
         zassert_ok(mn_hosts_remove(mn_hosts_get(i)->host_id));
     }
+}
+
+/* ---- when PSA fails (../common/faults.h) ------------------------------- */
+
+ZTEST(pairing, test_key_generation_fails)
+{
+    psa_key_id_t d;
+    uint8_t pub[32];
+
+    mn_fault_status("psa_generate_key", 1, PSA_ERROR_INSUFFICIENT_MEMORY);
+    zassert_equal(mn_pair_key_generate(&d, pub), -EIO);
+    mn_fault_status("psa_export_public_key", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_pair_key_generate(&d, pub), -EIO);
+    zassert_equal(d, PSA_KEY_ID_NULL, "the half-made key is destroyed");
+    mn_fault_len("psa_export_public_key", 1, 31);
+    zassert_equal(mn_pair_key_generate(&d, pub), -EIO);
+    zassert_equal(d, PSA_KEY_ID_NULL);
+    mn_fault_clear();
+}
+
+/* Each PSA step of the derivation, failing in turn: no link key is left. */
+ZTEST(pairing, test_derive_when_each_step_fails)
+{
+    static const struct {
+        const char *fn;
+        int nth;
+    } steps[] = {
+        {"psa_import_key", 1},                  /* the shared secret */
+        {"psa_key_derivation_setup", 1},        /* link key HKDF */
+        {"psa_key_derivation_input_bytes", 1},  /* its salt */
+        {"psa_key_derivation_input_key", 1},    /* its secret */
+        {"psa_key_derivation_input_bytes", 2},  /* its info */
+        {"psa_key_derivation_output_key", 1},   /* the link key */
+        {"psa_key_derivation_setup", 2},        /* SAS HKDF */
+        {"psa_key_derivation_input_bytes", 3},  /* its salt */
+        {"psa_key_derivation_input_bytes", 4},  /* its info */
+        {"psa_key_derivation_output_bytes", 1}, /* the SAS */
+    };
+    psa_key_id_t link;
+    uint8_t sas[4];
+
+    for (size_t i = 0; i < ARRAY_SIZE(steps); i++) {
+        mn_fault_status(steps[i].fn, steps[i].nth, PSA_ERROR_HARDWARE_FAILURE);
+        zassert_equal(
+            mn_pair_derive(dev_key, dev_pub, host_pub, host_id, device_id, n_h, n_d, &link, sas),
+            -EIO, "%s %d", steps[i].fn, steps[i].nth);
+        zassert_true(mn_fault_fired(), "%s %d", steps[i].fn, steps[i].nth);
+        zassert_equal(link, PSA_KEY_ID_NULL, "%s %d", steps[i].fn, steps[i].nth);
+    }
+    mn_fault_clear();
+}
+
+ZTEST(pairing, test_proofs_when_hmac_fails)
+{
+    uint8_t sas[4];
+    uint8_t proof[32];
+    const psa_key_id_t link = kat_link_key(sas);
+
+    mn_fault_status("psa_mac_compute", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_pair_proof(link, MN_PROOF_PUCK, n_h, n_d, proof), -EIO);
+    mn_fault_len("psa_mac_compute", 1, 16);
+    zassert_equal(mn_pair_proof(link, MN_PROOF_PUCK, n_h, n_d, proof), -EIO);
+    mn_fault_clear();
+    zassert_ok(mn_pair_proof(link, MN_PROOF_PUCK, n_h, n_d, proof));
+    mn_fault_status("psa_mac_verify", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_pair_proof_verify(link, MN_PROOF_PUCK, n_h, n_d, proof), -EIO,
+                  "a fault, not a wrong proof");
+    mn_fault_clear();
+    psa_destroy_key(link);
+}
+
+/* Records in the hosts' subtree that aren't a slot's are skipped. */
+ZTEST(pairing, test_hosts_odd_records_ignored)
+{
+    static const char *const keys[] = {"mn/hosts", "mn/hosts/!", "mn/hosts/9", "mn/hosts/00"};
+    const uint8_t junk[3] = {1, 2, 3};
+    uint8_t big[200] = {0};
+
+    for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+        zassert_ok(settings_save_one(keys[i], big, sizeof(big)));
+    }
+    zassert_ok(settings_save_one("mn/hosts/0", junk, sizeof(junk)), "the wrong size");
+    zassert_ok(mn_hosts_init());
+    zassert_equal(mn_hosts_count(), 0);
+    zassert_is_null(mn_hosts_get(-1));
+    zassert_is_null(mn_hosts_get(MN_HOSTS_MAX));
+    for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+        zassert_ok(settings_delete(keys[i]));
+    }
+    zassert_ok(settings_delete("mn/hosts/0"));
+}
+
+ZTEST(pairing, test_hosts_when_storage_fails)
+{
+    uint8_t sas[4];
+    const psa_key_id_t link = kat_link_key(sas);
+
+    mn_fault_status("psa_get_key_attributes", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_hosts_add(host_id, host_pub, "x", link), -EIO);
+    mn_fault_status("psa_copy_key", 1, PSA_ERROR_INSUFFICIENT_STORAGE);
+    zassert_equal(mn_hosts_add(host_id, host_pub, "x", link), -EIO);
+    /* The 1st save is PSA's own, for the copied key (secure storage lives in
+     * settings here); the 2nd is the host's record. */
+    mn_fault_status("settings_save_one", 2, -ENOSPC);
+    zassert_equal(mn_hosts_add(host_id, host_pub, "x", link), -ENOSPC);
+    zassert_equal(mn_hosts_count(), 0, "nothing half-added");
+    mn_fault_clear();
+
+    /* No name: an empty one. Then removing it fails, and it stays. */
+    zassert_equal(mn_hosts_add(host_id, host_pub, NULL, link), 0);
+    zassert_str_equal(mn_hosts_get(0)->name, "");
+    mn_fault_status("settings_delete", 1, -EIO);
+    zassert_equal(mn_hosts_remove(host_id), -EIO);
+    zassert_equal(mn_hosts_count(), 1);
+    mn_fault_clear();
+    zassert_ok(mn_hosts_remove(host_id));
+    psa_destroy_key(link);
 }

@@ -18,6 +18,7 @@
 #include <psa/crypto.h>
 
 #include "aead.h"
+#include "faults.h"
 #include "mnr.h"
 #include "wrap.h"
 
@@ -69,6 +70,7 @@ static void *setup(void)
 static void before_each(void *fixture)
 {
     ARG_UNUSED(fixture);
+    mn_fault_clear();
     for (size_t i = 0; i < sizeof(cek); i++) {
         cek[i] = (uint8_t)i;
     }
@@ -81,6 +83,7 @@ static void before_each(void *fixture)
 static void after_each(void *fixture)
 {
     ARG_UNUSED(fixture);
+    mn_fault_clear();
     psa_destroy_key(bob_key);
     psa_destroy_key(cek_key);
 }
@@ -286,4 +289,102 @@ ZTEST(crypto, test_open_rejects_bad_lengths)
     zassert_equal(mn_chunk_open(cek_key, REC_ID, CHUNK_SEQ, kat_core_hash, kat_chunk_ct,
                                 sizeof(kat_chunk_ct), out, sizeof(kat_chunk_pt) - 1),
                   -ENOSPC);
+}
+
+/* ---- when PSA fails (../common/faults.h) ------------------------------- */
+
+ZTEST(crypto, test_imports_and_hash_that_fail)
+{
+    psa_key_id_t k;
+    uint8_t hash[MN_SHA256_SIZE];
+    uint8_t hdr[MN_MNR_HEADER_SIZE] = {0};
+
+    mn_fault_status("psa_import_key", 1, PSA_ERROR_INSUFFICIENT_MEMORY);
+    zassert_equal(mn_cek_import(cek, &k), -EIO);
+    mn_fault_status("psa_import_key", 1, PSA_ERROR_INSUFFICIENT_MEMORY);
+    zassert_equal(mn_x25519_import(bob_priv, &k), -EIO);
+    mn_fault_status("psa_hash_compute", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_header_core_hash(hdr, hash), -EIO);
+}
+
+ZTEST(crypto, test_chunks_when_ccm_fails)
+{
+    mn_fault_status("psa_aead_encrypt", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_chunk_seal(cek_key, REC_ID, CHUNK_SEQ, kat_core_hash, kat_chunk_pt,
+                                sizeof(kat_chunk_pt), out, sizeof(out)),
+                  -EIO);
+    /* Not a bad tag: a fault, and the output is still wiped. */
+    mn_fault_status("psa_aead_decrypt", 1, PSA_ERROR_HARDWARE_FAILURE);
+    out[0] = 0xEE;
+    zassert_equal(mn_chunk_open(cek_key, REC_ID, CHUNK_SEQ, kat_core_hash, kat_chunk_ct,
+                                sizeof(kat_chunk_ct), out, sizeof(out)),
+                  -EIO);
+    zassert_equal(out[0], 0);
+    /* Longer than any chunk can be. */
+    zassert_equal(mn_chunk_open(cek_key, REC_ID, CHUNK_SEQ, kat_core_hash, out,
+                                MN_MNR_MAX_CT + MN_MNR_TAG_SIZE + 1, out, sizeof(out)),
+                  -EINVAL);
+}
+
+ZTEST(crypto, test_agreement_that_fails_or_comes_back_wrong)
+{
+    uint8_t ss[MN_X25519_KEY_SIZE];
+
+    mn_fault_status("psa_raw_key_agreement", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_x25519_agree(bob_key, alice_pub, ss), -EIO);
+    mn_fault_len("psa_raw_key_agreement", 1, 31);
+    zassert_equal(mn_x25519_agree(bob_key, alice_pub, ss), -EIO, "a short secret");
+    /* A provider that doesn't refuse a low-order point itself: the all-zero
+     * secret is caught here. */
+    memset(ss, 0, sizeof(ss));
+    mn_fault_skip("psa_raw_key_agreement", 1, PSA_SUCCESS, MN_X25519_KEY_SIZE);
+    zassert_equal(mn_x25519_agree(bob_key, alice_pub, ss), -EINVAL);
+}
+
+/* Each PSA step of a wrap, failing in turn: the wrap fails, and leaves no
+ * key behind (a second wrap still works). */
+ZTEST(crypto, test_wrap_when_each_step_fails)
+{
+    static const struct {
+        const char *fn;
+        int nth;
+    } steps[] = {
+        {"psa_import_key", 1},                 /* the ephemeral key */
+        {"psa_export_public_key", 1},          /* its public half */
+        {"psa_import_key", 2},                 /* the shared secret, for HKDF */
+        {"psa_key_derivation_setup", 1},       /* HKDF */
+        {"psa_key_derivation_input_bytes", 1}, /* the salt */
+        {"psa_key_derivation_input_key", 1},   /* the secret */
+        {"psa_key_derivation_input_bytes", 2}, /* the info */
+        {"psa_key_derivation_output_key", 1},  /* the KEK */
+        {"psa_aead_encrypt", 1},               /* sealing the CEK */
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(steps); i++) {
+        mn_fault_status(steps[i].fn, steps[i].nth, PSA_ERROR_HARDWARE_FAILURE);
+        zassert_equal(mn_wrap_cek(alice_priv, bob_pub, host_id, REC_ID, cek, &wrap), -EIO, "%s %d",
+                      steps[i].fn, steps[i].nth);
+        zassert_true(mn_fault_fired(), "%s %d", steps[i].fn, steps[i].nth);
+    }
+    mn_fault_len("psa_export_public_key", 1, 31);
+    zassert_equal(mn_wrap_cek(alice_priv, bob_pub, host_id, REC_ID, cek, &wrap), -EIO);
+    mn_fault_len("psa_aead_encrypt", 1, MN_CEK_SIZE);
+    zassert_equal(mn_wrap_cek(alice_priv, bob_pub, host_id, REC_ID, cek, &wrap), -EIO,
+                  "a tag missing");
+    mn_fault_clear();
+    zassert_ok(mn_wrap_cek(alice_priv, bob_pub, host_id, REC_ID, cek, &wrap));
+}
+
+ZTEST(crypto, test_unwrap_when_ccm_fails_or_comes_back_short)
+{
+    uint8_t got[MN_CEK_SIZE];
+
+    zassert_ok(mn_wrap_cek(alice_priv, bob_pub, host_id, REC_ID, cek, &wrap));
+    mn_fault_status("psa_aead_decrypt", 1, PSA_ERROR_HARDWARE_FAILURE);
+    zassert_equal(mn_unwrap_cek(bob_key, REC_ID, &wrap, got), -EIO);
+    mn_fault_len("psa_aead_decrypt", 1, MN_CEK_SIZE - 1);
+    zassert_equal(mn_unwrap_cek(bob_key, REC_ID, &wrap, got), -EIO);
+    for (size_t i = 0; i < sizeof(got); i++) {
+        zassert_equal(got[i], 0, "cek_out not zeroed at %zu", i);
+    }
 }

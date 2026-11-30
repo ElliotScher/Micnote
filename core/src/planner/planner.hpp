@@ -84,7 +84,7 @@ std::expected<nlohmann::json, LlmError> Draft(Llm &llm, const Item &item,
 // - an account must be one of context.accounts;
 // - a review's line comments need the pull request's diff (context.pr).
 // Nothing else in the context counts: a note in a contact's details can't
-// add a recipient.
+// add a recipient. User-only fields (grammar.hpp) are always removed.
 void Ground(nlohmann::json &draft, const ActionType &action, const std::string &said,
             const nlohmann::json &context);
 

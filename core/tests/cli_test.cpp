@@ -125,8 +125,8 @@ class CliTest : public ::testing::Test {
                .open = open_,
                .now_unix_ms = [] { return std::uint64_t{1763800000000}; },
                .default_key = default_key_,
-               .models_dir = {},
-               .manifest_json = {},
+               .models_dir = models_dir_,
+               .manifest_json = manifest_json_,
                .device = {},
                .data_dir = data_dir_,
                .port_present = port_present_,
@@ -155,6 +155,8 @@ class CliTest : public ::testing::Test {
   void set_wait(std::function<bool(std::chrono::milliseconds)> f) { wait_ = std::move(f); }
   void set_engine(micnote::jobs::EngineFactory f) { engine_ = std::move(f); }
   void set_llm(micnote::jobs::LlmFactory f) { llm_ = std::move(f); }
+  void set_models_dir(fs::path p) { models_dir_ = std::move(p); }
+  void set_manifest(std::string m) { manifest_json_ = std::move(m); }
   void set_keychain(micnote::secrets::KeychainBackend *k) { keychain_ = k; }
   void set_no_input() { no_input_ = true; }
   void set_input(const std::string &text) {
@@ -173,6 +175,8 @@ class CliTest : public ::testing::Test {
   std::ostringstream err_;
   fs::path default_key_ = fs::temp_directory_path() / "unused";
   fs::path data_dir_;
+  fs::path models_dir_;
+  std::string manifest_json_;
   std::function<bool(const std::string &)> port_present_;
   std::function<bool(std::chrono::milliseconds)> wait_;
   micnote::jobs::EngineFactory engine_;
@@ -1268,6 +1272,58 @@ TEST_F(CliStore, PlanProblems) {
   EXPECT_EQ(Run({"plan", "--recording", "1", "--llm", "x"}), 1);
   EXPECT_TRUE(err().contains("no language model")) << err();
   EXPECT_EQ(Run({"run", "--usb", "fake", "--llm", "x"}), 1);
+#else
+  // A model file that won't load, from --llm or from the registry; none in
+  // the manifest for this machine; or not downloaded.
+  EXPECT_EQ(Run({"plan", "--recording", "1", "--llm", (dir() / "none.gguf").string()}), 1);
+  EXPECT_TRUE(err().contains("can't load")) << err();
+  EXPECT_EQ(Run({"run", "--usb", "fake", "--llm", (dir() / "none.gguf").string()}), 1);
+  set_models_dir(dir());
+  set_manifest(R"({"version":1,"models":[],"defaults":[{"class":"desktop"}]})");
+  EXPECT_EQ(Run({"plan", "--recording", "1"}), 2);
+  EXPECT_TRUE(err().contains("no language model suits this machine")) << err();
+  const std::string with_llm = R"({"version":1,"models":[
+    {"id":"q","kind":"llm","url":"https://x/q.gguf","sha256":")" +
+                               std::string(64, '0') +
+                               R"(","bytes":8,"classes":["desktop"]}],
+    "defaults":[{"class":"desktop","llm":"q"}]})";
+  set_manifest(with_llm);
+  EXPECT_EQ(Run({"plan", "--recording", "1"}), 2);
+  EXPECT_TRUE(err().contains("isn't in")) << err();
+  std::ofstream(dir() / "q.gguf") << "12345678";  // the right size, not a model
+  EXPECT_EQ(Run({"plan", "--recording", "1"}), 1);
+  EXPECT_TRUE(err().contains("can't load")) << err();
+  // A manifest that won't parse, and the built-in one (whose model isn't in
+  // this folder).
+  set_manifest("{");
+  EXPECT_EQ(Run({"plan", "--recording", "1"}), 2);
+  EXPECT_TRUE(err().contains("no language model suits this machine")) << err();
+  set_manifest({});
+  EXPECT_EQ(Run({"plan", "--recording", "1"}), 2);
+  EXPECT_TRUE(err().contains("isn't in")) << err();
+  // The registry's model, downloaded: loaded.
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  if (const char *real = std::getenv("MICNOTE_TEST_LLM"); real != nullptr && *real != '\0') {
+    fs::create_symlink(real, dir() / "real.gguf");
+    set_manifest(R"({"version":1,"models":[
+      {"id":"q","kind":"llm","url":"https://x/real.gguf","sha256":")" +
+                 std::string(64, '0') + R"(","bytes":)" + std::to_string(fs::file_size(real)) +
+                 R"(,"classes":["desktop"]}],"defaults":[{"class":"desktop","llm":"q"}]})");
+    // plan finds and loads it before looking for the recording (none here).
+    set_wait([](std::chrono::milliseconds) { return false; });
+    Run({"plan", "--recording", "99"});
+    EXPECT_FALSE(err().contains("can't load")) << err();
+    EXPECT_FALSE(err().contains("language model")) << err();
+    // What the planner is handed gives the loaded model each time.
+    const std::string path = (dir() / "real.gguf").string();
+    const auto factory = micnote::cli::CliLlm(&path, env());
+    ASSERT_TRUE(factory);
+    const auto made = (*factory)();
+    ASSERT_TRUE(made);
+    EXPECT_EQ(made->get(), (*factory)()->get());
+  }
+  set_manifest({});
+  set_models_dir({});
 #endif
   set_llm([] {
     return std::expected<std::shared_ptr<micnote::planner::Llm>, micnote::planner::LlmError>(

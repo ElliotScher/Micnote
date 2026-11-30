@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
+import 'features/inbox/player.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized(); // playback (libmpv)
+  initPlayback(); // media_kit (libmpv); the app runs without it
   runApp(const ProviderScope(child: MicnoteApp()));
 }

@@ -9,6 +9,7 @@
 
 #include "planner/action_validator.hpp"
 #include "planner/diff.hpp"
+#include "planner/grammar.hpp"
 #include "store/repos.hpp"
 
 namespace micnote::jobs {
@@ -211,13 +212,14 @@ JobResult RunRedraft(JobContext &ctx, const PlanDeps &deps) {
   }
   const json current = json::parse(action->payload_json, nullptr, false);
   const auto keep_going = [&] { return !ctx.Cancelled(); };
-  const auto draft =
-      planner::Draft(**llm, target, context, options, instruction, keep_going, current);
+  auto draft = planner::Draft(**llm, target, context, options, instruction, keep_going, current);
   if (!draft) {
     return draft.error() == planner::LlmError::kCancelled
                ? Fail(Kind::kStopped, "stopped")
                : Fail(Kind::kFatal, "the language model couldn't redo the draft");
   }
+  // The user's own fields (their attachments) stay.
+  planner::KeepUserOnly(*draft, current);
   const auto lines = planner::PrLines(context);
   if (!planner::Validate(*registry, *draft, planner::Stage::kDraft, lines ? &*lines : nullptr)
            .empty()) {

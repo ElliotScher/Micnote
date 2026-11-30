@@ -35,12 +35,16 @@ static ssize_t write_ctrl(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 {
     ARG_UNUSED(attr);
     ARG_UNUSED(flags);
+    /* GCOVR_EXCL_START: with no prepare queue (CONFIG_BT_ATT_PREPARE_COUNT=0)
+     * the stack refuses offset writes itself, and a second connection comes
+     * only by a race (ble.c, on_connected). */
     if (offset != 0) {
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
     }
     if (conn != mn_ble_conn()) {
         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     }
+    /* GCOVR_EXCL_STOP */
     mn_ble_rx(MN_BLE_GATT, buf, len);
     return len;
 }
@@ -92,6 +96,10 @@ int mn_gatt_send(struct bt_conn *conn, const uint8_t *data, size_t len)
         const size_t n = MIN(len, chunk);
         const int ret = bt_gatt_notify(conn, ATTR_DATA, data, (uint16_t)n);
 
+        /* GCOVR_EXCL_START: ATT buffers run out only when the host falls
+         * behind, and Zephyr notifies a connection whether or not it
+         * subscribed, failing only when the link has just gone: timing
+         * BabbleSim's host doesn't produce. */
         if (ret == -ENOMEM) {
             /* Out of ATT buffers: wait for the controller to drain them. */
             if (++stalls > 10000) {
@@ -103,6 +111,7 @@ int mn_gatt_send(struct bt_conn *conn, const uint8_t *data, size_t len)
         if (ret < 0) {
             return ret; /* not subscribed, or the link is gone */
         }
+        /* GCOVR_EXCL_STOP */
         stalls = 0;
         data += n;
         len -= n;

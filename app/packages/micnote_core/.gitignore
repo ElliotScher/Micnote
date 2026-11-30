@@ -1,1 +1,3 @@
 .dart_tool/
+# dart test --coverage-path / --coverage output (docs/testing.md).
+/coverage/

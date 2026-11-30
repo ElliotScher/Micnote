@@ -91,6 +91,17 @@
       }
     },
     {
+      "name": "coverage-full",
+      "displayName": "coverage with speech, the local model and HTTPS (docs/testing.md)",
+      "inherits": "coverage",
+      "cacheVariables": {
+        "MICNOTE_ASR": "ON",
+        "MICNOTE_ASR_GPU": "off",
+        "MICNOTE_LLM": "ON",
+        "MICNOTE_HTTPS": "ON"
+      }
+    },
+    {
       "name": "android-arm64",
       "displayName": "Android arm64-v8a (needs ANDROID_NDK_ROOT)",
       "inherits": "base",
@@ -140,6 +151,7 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "fuzz", "configurePreset": "fuzz" },
     { "name": "coverage", "configurePreset": "coverage" },
+    { "name": "coverage-full", "configurePreset": "coverage-full" },
     { "name": "android-arm64", "configurePreset": "android-arm64" },
     { "name": "ios", "configurePreset": "ios", "configuration": "Release" },
     { "name": "windows-msvc", "configurePreset": "windows-msvc" }
@@ -156,6 +168,7 @@
     { "name": "asr", "inherits": "base", "configurePreset": "asr" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },
     { "name": "coverage", "inherits": "base", "configurePreset": "coverage" },
+    { "name": "coverage-full", "inherits": "base", "configurePreset": "coverage-full" },
     { "name": "windows-msvc", "inherits": "base", "configurePreset": "windows-msvc" }
   ]
 }

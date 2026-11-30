@@ -47,8 +47,9 @@ static int load_boot(const char *key, size_t len, settings_read_cb read_cb, void
     if (key != NULL || len != sizeof(*out)) {
         return 0; /* not ours, or the wrong size: start over from 0 */
     }
-    if (read_cb(cb_arg, out, sizeof(*out)) != sizeof(*out)) {
-        *out = 0;
+    /* As in hosts.c: fails only if the flash does mid-read. */
+    if (read_cb(cb_arg, out, sizeof(*out)) != sizeof(*out)) { /* GCOVR_EXCL_BR_LINE */
+        *out = 0;                                             /* GCOVR_EXCL_LINE */
     }
     return 0;
 }
@@ -87,8 +88,12 @@ uint32_t mn_time_boot_count(void)
 
 uint64_t mn_time_next_rec_id(void)
 {
-    if (!have_boot_count || rec_counter == UINT32_MAX) {
+    if (!have_boot_count) {
         return 0;
+    }
+    /* 2^32 recordings in one boot: never reached in a test. */
+    if (rec_counter == UINT32_MAX) { /* GCOVR_EXCL_BR_LINE */
+        return 0;                    /* GCOVR_EXCL_LINE */
     }
     rec_counter++;
     return ((uint64_t)boot_count << 32) | rec_counter;

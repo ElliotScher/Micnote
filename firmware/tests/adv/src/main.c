@@ -82,4 +82,48 @@ ZTEST(adv, test_timings)
     zassert_equal(off.duration_ms, 0);
 }
 
+/* Hand-made advertisements: each odd field the parser must step over. */
+ZTEST(adv, test_parse_odd_fields)
+{
+    uint8_t ours[31]; /* the most an advertisement holds */
+    uint8_t uuid[16];
+    uint8_t ad[64];
+    bool pending;
+
+    mn_adv_payload(true, ours);
+    memcpy(uuid, &ours[5], 16); /* after the flags and the UUID field's header */
+
+    /* The incomplete list (0x06) counts too, with ours second of two. */
+    ad[0] = 33;
+    ad[1] = 0x06;
+    memset(&ad[2], 0xAB, 16);
+    memcpy(&ad[18], uuid, 16);
+    zassert_true(mn_adv_parse(ad, 34, &pending));
+    /* Ours first of two: found, and the second isn't looked at. */
+    memcpy(&ad[2], uuid, 16);
+    memset(&ad[18], 0xAB, 16);
+    zassert_true(mn_adv_parse(ad, 34, &pending));
+    /* A UUID list whose length isn't whole UUIDs is skipped. */
+    ad[0] = 16;
+    ad[1] = 0x07;
+    memcpy(&ad[2], uuid, 15);
+    zassert_false(mn_adv_parse(ad, 17, &pending));
+    /* Padding: a zero length ends it. */
+    ad[0] = 0;
+    zassert_false(mn_adv_parse(ad, 17, &pending));
+
+    /* Manufacturer data: too short, or another company's. */
+    static const uint8_t mfg[][7] = {
+        {3, 0xFF, 0xFF, 0xFF, 0, 0, 0}, /* two bytes of data */
+        {6, 0xFF, 0x59, 0x00, 1, 1, 0}, /* Nordic's ID, not the test one */
+        {6, 0xFF, 0xFF, 0x00, 1, 1, 0}, /* first byte right, second not */
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(mfg); i++) {
+        memcpy(ad, mfg[i], sizeof(mfg[i]));
+        pending = true;
+        zassert_false(mn_adv_parse(ad, mfg[i][0] + 1U, &pending));
+        zassert_false(pending, "%zu", i);
+    }
+}
+
 ZTEST_SUITE(adv, NULL, NULL, NULL, NULL, NULL);

@@ -188,6 +188,14 @@ TEST_F(Llama, PlansAStoredTranscript) {
   std::filesystem::remove(path, ec);
 }
 
+// Asked for the CPU by name, it uses it.
+TEST_F(Llama, LoadsOnTheCpuByName) {
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  auto cpu = LlamaLlm::Load(std::getenv("MICNOTE_TEST_LLM"), "cpu", 512);
+  ASSERT_TRUE(cpu);
+  EXPECT_EQ((*cpu)->Backend(), "cpu");
+}
+
 TEST_F(Llama, Limits) {
   LlmRequest r;
   r.system = "Answer briefly.";
@@ -196,6 +204,11 @@ TEST_F(Llama, Limits) {
   EXPECT_EQ(llm().Complete(r, {}).error(), LlmError::kTruncated);
   r.max_tokens = 64;
   EXPECT_EQ(llm().Complete(r, [] { return false; }).error(), LlmError::kCancelled);
+  // Cancelled while answering: after the prompt is read and a token is out.
+  int asked = 0;
+  EXPECT_EQ(llm().Complete(r, [&asked] { return ++asked < 3; }).error(), LlmError::kCancelled);
+  EXPECT_EQ(asked, 3);
+  EXPECT_EQ(llm().Backend(), "cpu");
   r.grammar = "root ::= (";
   EXPECT_EQ(llm().Complete(r, {}).error(), LlmError::kGrammar);
   r.grammar.clear();

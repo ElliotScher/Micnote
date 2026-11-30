@@ -15,6 +15,7 @@
 #include <psa/crypto.h>
 
 #include "aead.h"
+#include "faults.h"
 #include "mnr.h"
 #include "recstore.h"
 #include "wrap.h"
@@ -440,4 +441,450 @@ ZTEST(recstore, test_recover_leaves_finished_recordings_alone)
     read_recording(DONE, &rb);
     zassert_true(rb.trailer);
     zassert_true(exists(DIR "/0000000700000004.mnr"));
+}
+
+/* ---- every storage failure (../common/faults.h) ------------------------ */
+
+/*
+ * Each scenario runs once per call it makes to a file or PSA function, with
+ * that call failing: the 1st fs_write, then the 2nd, and so on, until the
+ * scenario gets through without the fault going off. Whatever the scenario
+ * then returned, the store must still work: recovery and listing succeed.
+ * A short write or read (the call claims fewer bytes) is tried the same way.
+ */
+
+static void fresh(void)
+{
+    mn_fault_clear();
+    after_each(NULL);
+    before_each(NULL);
+}
+
+/* The steps, without assertions: they run with faults armed. */
+static int try_record(uint64_t rec_id, uint32_t n_packets, bool close)
+{
+    uint8_t buf[64];
+    int ret;
+
+    fill_params(rec_id);
+    ret = mn_rec_open(&rec, DIR, &params, &secrets);
+    for (uint32_t i = 0; ret == 0 && i < n_packets; i++) {
+        ret = mn_rec_append(&rec, buf, packet(i, buf));
+        if (ret == 0 && i % 25 == 10) { /* some land as a chunk fills */
+            ret = mn_rec_marker(&rec, 1, i * 20);
+        }
+    }
+    return ret == 0 && close ? mn_rec_close(&rec) : ret;
+}
+
+static int run_record(void)
+{
+    return try_record(REC_ID, 300, true);
+}
+
+/* A cut-off recording with a half-written chunk record at its end. */
+static void prepare_recover(void)
+{
+    static const uint8_t half[] = {0x05, 0x00, 0x00, 0x00, 0x10};
+
+    zassert_ok(try_record(REC_ID, 300, false));
+    power_cut();
+    append_raw(PART, half, sizeof(half));
+}
+
+static int run_recover(void)
+{
+    return mn_recstore_recover(DIR);
+}
+
+/* A finished recording, and another still being written. */
+static void prepare_two(void)
+{
+    zassert_ok(try_record(REC_ID, 300, true));
+    zassert_ok(try_record(REC_ID2, 30, false));
+    power_cut();
+}
+
+static int run_list(void)
+{
+    struct mn_recstore_info info[4];
+    bool more;
+
+    return mn_recstore_list(DIR, 0, info, ARRAY_SIZE(info), &more);
+}
+
+static int run_read(void)
+{
+    static uint8_t header[MN_MNR_HEADER_SIZE];
+    static uint8_t payload[MN_MNR_MAX_CT + MN_MNR_TAG_SIZE];
+    struct mn_rec_reader r;
+    uint32_t seq;
+    int ret = mn_rec_reader_open(&r, DIR, REC_ID, header, sizeof(header));
+
+    if (ret < 0) {
+        return ret;
+    }
+    do {
+        ret = mn_rec_reader_next(&r, 0, &seq, payload, sizeof(payload));
+    } while (ret > 0);
+    mn_rec_reader_close(&r);
+    return ret;
+}
+
+static uint8_t done_sha[32];
+
+static void prepare_ack(void)
+{
+    size_t len;
+
+    zassert_ok(try_record(REC_ID, 300, true));
+    const size_t size = read_file(DONE);
+
+    zassert_equal(psa_hash_compute(PSA_ALG_SHA_256, file_buf, size, done_sha, 32, &len),
+                  PSA_SUCCESS);
+}
+
+static int run_ack(void)
+{
+    return mn_recstore_ack(DIR, REC_ID, done_sha);
+}
+
+static void prepare_rewrap(void)
+{
+    zassert_ok(try_record(REC_ID, 300, true));
+    zassert_ok(try_record(REC_ID2, 30, true));
+}
+
+/* The host's recordings moved to a second host, as a first pairing does. */
+static int run_rewrap(void)
+{
+    struct mn_rec_recipient to;
+    uint8_t eph[32];
+
+    memcpy(to.pub, host_pub, sizeof(to.pub));
+    memset(to.host_id, 0x42, sizeof(to.host_id));
+    memset(eph, 0x77, sizeof(eph));
+    /* One by itself, then the rest (REC_ID2) all at once. */
+    const int one = mn_recstore_rewrap(DIR, REC_ID, host_key, host_id, &to, eph);
+    const int all = mn_recstore_rewrap_all(DIR, host_key, host_id, &to);
+
+    return one < 0 ? one : all;
+}
+
+static const char *const fs_calls[] = {
+    "fs_open",   "fs_close",  "fs_read", "fs_write",   "fs_seek",    "fs_truncate", "fs_sync",
+    "fs_unlink", "fs_rename", "fs_stat", "fs_opendir", "fs_readdir", "fs_closedir", "fs_mkdir",
+};
+
+/* Not psa_destroy_key and the aborts: the store ignores their result, and
+ * failing them would only use up key slots. */
+static const char *const psa_calls[] = {
+    "psa_import_key",
+    "psa_export_public_key",
+    "psa_raw_key_agreement",
+    "psa_key_derivation_setup",
+    "psa_key_derivation_input_bytes",
+    "psa_key_derivation_input_key",
+    "psa_key_derivation_output_key",
+    "psa_aead_encrypt",
+    "psa_aead_decrypt",
+    "psa_hash_compute",
+    "psa_hash_setup",
+    "psa_hash_update",
+    "psa_hash_finish",
+    "psa_generate_random",
+};
+
+enum fault_mode { FAIL, SHORT };
+
+static void expect_store_usable(const char *fn, int nth)
+{
+    struct mn_recstore_info info[4];
+    bool more;
+
+    if (rec.open) {
+        power_cut();
+    }
+    zassert_true(mn_recstore_recover(DIR) >= 0, "%s %d: recovery", fn, nth);
+    zassert_true(mn_recstore_list(DIR, 0, info, ARRAY_SIZE(info), &more) >= 0, "%s %d: list", fn,
+                 nth);
+}
+
+static void sweep_one(const char *fn, enum fault_mode mode, void (*prepare)(void), int (*run)(void))
+{
+    for (int nth = 1;; nth++) {
+        fresh();
+        if (prepare != NULL) {
+            prepare();
+        }
+        if (mode == SHORT) {
+            mn_fault_len(fn, nth, 1);
+        } else {
+            mn_fault_status(fn, nth,
+                            strncmp(fn, "psa_", 4) == 0 ? PSA_ERROR_STORAGE_FAILURE : -EIO);
+        }
+        (void)run();
+        const bool fired = mn_fault_fired();
+
+        mn_fault_clear();
+        expect_store_usable(fn, nth);
+        if (!fired) {
+            return;
+        }
+        zassert_true(nth < 2000, "%s: no end", fn);
+    }
+}
+
+static void sweep(void (*prepare)(void), int (*run)(void))
+{
+    for (size_t i = 0; i < ARRAY_SIZE(fs_calls); i++) {
+        sweep_one(fs_calls[i], FAIL, prepare, run);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(psa_calls); i++) {
+        sweep_one(psa_calls[i], FAIL, prepare, run);
+    }
+    sweep_one("fs_write", SHORT, prepare, run);
+    sweep_one("fs_read", SHORT, prepare, run);
+}
+
+ZTEST(recstore, test_zz_faults_recording)
+{
+    sweep(NULL, run_record);
+}
+
+ZTEST(recstore, test_zz_faults_recovery)
+{
+    sweep(prepare_recover, run_recover);
+}
+
+ZTEST(recstore, test_zz_faults_listing_and_reading)
+{
+    sweep(prepare_two, run_list);
+    sweep(prepare_two, run_read);
+}
+
+ZTEST(recstore, test_zz_faults_ack_and_rewrap)
+{
+    sweep(prepare_ack, run_ack);
+    sweep(prepare_rewrap, run_rewrap);
+}
+
+/* ---- odd inputs and odd files ------------------------------------------ */
+
+/* A new file holding exactly these bytes. */
+static void create_raw(const char *path, const uint8_t *bytes, size_t n)
+{
+    struct fs_file_t f;
+
+    fs_file_t_init(&f);
+    zassert_ok(fs_open(&f, path, FS_O_CREATE | FS_O_WRITE), "%s", path);
+    zassert_equal(fs_write(&f, bytes, n), (ssize_t)n);
+    fs_close(&f);
+}
+
+/* A directory name so long the paths in it don't fit MN_RECSTORE_PATH_MAX. */
+#define LONG_DIR MNT "/a-directory-name-far-too-long-for-paths-x"
+
+ZTEST(recstore, test_paths_too_long)
+{
+    struct mn_rec_reader r;
+    uint8_t header[MN_MNR_HEADER_SIZE];
+    /* 42 characters: a .mnr path fits exactly, a .part path doesn't. */
+    static const char dir42[] = "/lfs/0123456789012345678901234567890123456";
+
+    BUILD_ASSERT(sizeof(dir42) - 1 + 1 + 16 + 4 + 1 == MN_RECSTORE_PATH_MAX);
+    fill_params(REC_ID);
+    zassert_equal(mn_rec_open(&rec, LONG_DIR, &params, &secrets), -ENAMETOOLONG);
+    zassert_equal(mn_rec_reader_open(&r, LONG_DIR, REC_ID, header, sizeof(header)), -ENAMETOOLONG);
+    zassert_equal(mn_rec_reader_open(&r, dir42, REC_ID, header, sizeof(header)), -ENAMETOOLONG,
+                  "no .mnr there, and a .part path doesn't fit");
+
+    /* Recovering a .part whose full path doesn't fit. */
+    zassert_ok(fs_mkdir(LONG_DIR));
+    create_raw(LONG_DIR "/0000000700000003.part", (const uint8_t *)"x", 1);
+    zassert_equal(mn_recstore_recover(LONG_DIR), -ENAMETOOLONG);
+}
+
+ZTEST(recstore, test_init_on_a_file)
+{
+    create_raw(MNT "/afile", (const uint8_t *)"x", 1);
+    zassert_equal(mn_recstore_init(MNT "/afile"), -ENOTDIR);
+}
+
+ZTEST(recstore, test_secrets_random)
+{
+    struct mn_rec_secrets s;
+
+    zassert_ok(mn_rec_secrets_random(&s));
+    mn_fault_status("psa_generate_random", 1, PSA_ERROR_INSUFFICIENT_ENTROPY);
+    zassert_equal(mn_rec_secrets_random(&s), -EIO);
+    mn_fault_clear();
+}
+
+ZTEST(recstore, test_open_and_append_refusals)
+{
+    static uint8_t big[MN_MNR_MAX_CT];
+
+    fill_params(REC_ID);
+    params.n_recipients = MN_MNR_MAX_WRAPS + 1;
+    zassert_equal(mn_rec_open(&rec, DIR, &params, &secrets), -EINVAL);
+    fill_params(REC_ID);
+    params.frame_ms = 0;
+    zassert_equal(mn_rec_open(&rec, DIR, &params, &secrets), -EINVAL);
+    fill_params(REC_ID);
+    zassert_ok(mn_rec_open(&rec, DIR, &params, &secrets));
+    zassert_equal(mn_rec_append(&rec, big, sizeof(big)), -EMSGSIZE, "bigger than a chunk");
+    zassert_ok(mn_rec_close(&rec));
+}
+
+/* Files in the recordings folder that aren't recordings are passed over. */
+ZTEST(recstore, test_other_files_ignored)
+{
+    struct mn_recstore_info info[4];
+    bool more;
+    static const char *const junk[] = {
+        DIR "/x",                    /* shorter than ".part" */
+        DIR "/0000000700000009.txt", /* the right length, another extension */
+        DIR "/000000070000000G.mnr", /* not hex */
+        DIR "/000000070000000A.mnr", /* upper case */
+        DIR "/notes.mnr",            /* the wrong length */
+        DIR "/a-name-too-long-for-recovery-to-handle-at-all-0123456789-0123456789.part",
+    };
+
+    record(REC_ID, 30, true);
+    for (size_t i = 0; i < ARRAY_SIZE(junk); i++) {
+        create_raw(junk[i], (const uint8_t *)"x", 1);
+    }
+    zassert_ok(fs_mkdir(DIR "/0000000700000005.part"), "a folder, not a file");
+    zassert_equal(mn_recstore_recover(DIR), 0);
+    zassert_equal(mn_recstore_list(DIR, 0, info, ARRAY_SIZE(info), &more), 1);
+    zassert_equal(info[0].rec_id, REC_ID);
+    zassert_equal(mn_recstore_list(DIR, 0, info, 17, &more), -EINVAL, "more than it can sort");
+}
+
+ZTEST(recstore, test_more_than_fit_in_one_list)
+{
+    struct mn_recstore_info info[2];
+    bool more;
+
+    record(REC_ID, 30, true);
+    record(REC_ID2, 30, true);
+    record(REC_ID2 + 1, 30, true);
+    zassert_equal(mn_recstore_list(DIR, 0, info, ARRAY_SIZE(info), &more), 2);
+    zassert_true(more);
+    zassert_equal(info[1].rec_id, REC_ID2);
+}
+
+/* A recording whose header claims another length (its bytes 5..6). */
+static void write_with_hdr_len(const char *path, uint16_t hdr_len, size_t keep)
+{
+    const size_t size = read_file(DONE);
+
+    sys_put_le16(hdr_len, &file_buf[5]);
+    create_raw(path, file_buf, MIN(size, keep));
+}
+
+ZTEST(recstore, test_reader_and_odd_headers)
+{
+    static uint8_t header[MN_MNR_HEADER_MAX];
+    static uint8_t payload[64];
+    struct mn_rec_reader r;
+    uint32_t seq;
+
+    record(REC_ID, 30, true);
+    write_with_hdr_len(DIR "/0000000000000001.mnr", 10, SIZE_MAX);
+    zassert_equal(mn_rec_reader_open(&r, DIR, 1, header, sizeof(header)), -EBADMSG, "too short");
+    write_with_hdr_len(DIR "/0000000000000002.mnr", MN_MNR_HEADER_SIZE + 8, SIZE_MAX);
+    zassert_equal(mn_rec_reader_open(&r, DIR, 2, header, MN_MNR_HEADER_SIZE), -EBADMSG,
+                  "longer than the buffer");
+    zassert_equal(mn_rec_reader_open(&r, DIR, 2, header, sizeof(header)), MN_MNR_HEADER_SIZE + 8,
+                  "a longer header is read in two");
+    mn_rec_reader_close(&r);
+    mn_rec_reader_close(&r); /* closing twice is fine */
+    write_with_hdr_len(DIR "/0000000000000003.mnr", MN_MNR_HEADER_SIZE + 8, MN_MNR_HEADER_SIZE + 2);
+    zassert_equal(mn_rec_reader_open(&r, DIR, 3, header, sizeof(header)), -EBADMSG,
+                  "the file ends inside it");
+    mn_fault_status("fs_read", 2, -EIO);
+    zassert_equal(mn_rec_reader_open(&r, DIR, 2, header, sizeof(header)), -EIO);
+    mn_fault_clear();
+
+    /* A chunk bigger than the buffer it's read into. */
+    zassert_equal(mn_rec_reader_open(&r, DIR, REC_ID, header, sizeof(header)), MN_MNR_HEADER_SIZE);
+    zassert_equal(mn_rec_reader_next(&r, 0, &seq, payload, sizeof(payload)), -ENOSPC);
+    mn_rec_reader_close(&r);
+}
+
+/* A .part that ends in a record header that doesn't parse. */
+ZTEST(recstore, test_reader_stops_at_a_bad_record)
+{
+    static uint8_t header[MN_MNR_HEADER_MAX];
+    static uint8_t payload[MN_MNR_MAX_CT + MN_MNR_TAG_SIZE];
+    static const uint8_t junk[MN_MNR_CHUNK_HDR_SIZE] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    struct mn_rec_reader r;
+    uint32_t seq;
+    int n;
+    uint32_t chunks = 0;
+
+    record(REC_ID, 600, false);
+    power_cut();
+    append_raw(PART, junk, sizeof(junk));
+    zassert_true(mn_rec_reader_open(&r, DIR, REC_ID, header, sizeof(header)) > 0);
+    while ((n = mn_rec_reader_next(&r, 0, &seq, payload, sizeof(payload))) > 0) {
+        chunks++;
+    }
+    zassert_equal(n, 0);
+    zassert_true(chunks > 0);
+    mn_rec_reader_close(&r);
+    /* Recovery stops at the same record. */
+    zassert_equal(mn_recstore_recover(DIR), 1);
+}
+
+ZTEST(recstore, test_init_when_stat_fails)
+{
+    mn_fault_status("fs_stat", 1, -EIO);
+    zassert_equal(mn_recstore_init(DIR), -EIO);
+    mn_fault_clear();
+}
+
+/* A marker that lands when the chunk is full flushes it first: a failing
+ * flush fails the marker. */
+ZTEST(recstore, test_marker_flush_fails)
+{
+    const uint8_t one = 0x42;
+
+    fill_params(REC_ID);
+    zassert_ok(mn_rec_open(&rec, DIR, &params, &secrets));
+    while (rec.pt_len + MN_CHUNK_MARKER_SIZE <= sizeof(rec.pt)) {
+        zassert_ok(mn_rec_append(&rec, &one, 1));
+    }
+    mn_fault_status("fs_write", 1, -EIO);
+    zassert_equal(mn_rec_marker(&rec, 1, 0), -EIO);
+    mn_fault_clear();
+}
+
+/* Recordings that open but don't parse, or whose chunks are out of order. */
+ZTEST(recstore, test_damaged_recordings)
+{
+    static uint8_t header[MN_MNR_HEADER_MAX];
+    static uint8_t payload[MN_MNR_MAX_CT + MN_MNR_TAG_SIZE];
+    struct mn_recstore_info info[4];
+    struct mn_rec_reader r;
+    uint32_t seq;
+    bool more;
+
+    record(REC_ID, 30, true);
+    size_t size = read_file(DONE);
+
+    /* The first chunk says it's the sixth: the reader finds nothing. */
+    sys_put_le32(5, &file_buf[MN_MNR_HEADER_SIZE]);
+    create_raw(DIR "/0000000000000001.mnr", file_buf, size);
+    zassert_true(mn_rec_reader_open(&r, DIR, 1, header, sizeof(header)) > 0);
+    zassert_equal(mn_rec_reader_next(&r, 0, &seq, payload, sizeof(payload)), 0);
+    mn_rec_reader_close(&r);
+
+    /* A bad magic: listing it fails. */
+    size = read_file(DONE);
+    file_buf[0] ^= 0xFF;
+    create_raw(DIR "/0000000000000002.mnr", file_buf, size);
+    zassert_true(mn_recstore_list(DIR, 1, info, ARRAY_SIZE(info), &more) < 0);
 }

@@ -95,8 +95,9 @@ int RunDaemon(std::span<const std::string_view> args, const Env &env) {
     }
   }
   if (!options.engine) {
-    if (auto engine =
-            RegistryEngine(env, models, backend != opts.end() ? backend->second : "auto")) {
+    if (auto engine = RegistryEngine(
+            env, models,
+            backend != opts.end() ? backend->second : "auto")) {  // GCOVR_EXCL_BR_LINE: cleanup
       options.engine = std::move(*engine);
     }
   }

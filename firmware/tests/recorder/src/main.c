@@ -6,6 +6,7 @@
  * markers and trailer.
  */
 #include <errno.h>
+#include <opus.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -19,6 +20,7 @@
 #include <psa/crypto.h>
 
 #include "aead.h"
+#include "faults.h"
 #include "mnr.h"
 #include "recorder.h"
 #include "voice.h"
@@ -56,11 +58,12 @@ static int fake_read(void *ctx, int16_t **buf)
     if (f->end_after != 0 && f->reads == f->end_after) {
         return f->end_err;
     }
-    if (f->reads >= (uint32_t)atomic_get(&f->allowed) || f->reads >= MAX_BLOCKS) {
+    if (f->reads >= (uint32_t)atomic_get(&f->allowed)) {
         k_msleep(1);
         return -EAGAIN;
     }
-    *buf = &voice[f->reads++ * MN_AUDIO_BLOCK_FRAMES];
+    /* Round and round the voice, for as long as the test allows. */
+    *buf = &voice[(f->reads++ % MAX_BLOCKS) * MN_AUDIO_BLOCK_FRAMES];
     return 0;
 }
 
@@ -360,6 +363,77 @@ ZTEST(recorder, test_busy_and_idle)
     params.rec_id = 1;
     zassert_equal(mn_recorder_start(&params, MN_STORAGE_OK, 50), -EEXIST);
     zassert_false(mn_recorder_active());
+}
+
+ZTEST(recorder, test_init_checks)
+{
+    const struct mn_recorder_config no_dir = {.dir = NULL};
+
+    zassert_equal(mn_recorder_init(NULL), -EINVAL);
+    zassert_equal(mn_recorder_init(&no_dir), -EINVAL);
+}
+
+/* ---- when things fail (../common/faults.h) ----------------------------- */
+
+ZTEST(recorder, test_start_failures)
+{
+    /* No randomness for the recording's keys. */
+    mn_fault_status("psa_generate_random", 1, PSA_ERROR_INSUFFICIENT_ENTROPY);
+    zassert_equal(mn_recorder_start(new_params(), MN_STORAGE_OK, 50), -EIO);
+    zassert_false(mn_recorder_active());
+    /* The encoder won't start: the file just opened is closed, not left. */
+    const uint64_t id = next_id;
+    struct readback rb;
+
+    mn_fault_status("opus_encoder_init", 1, OPUS_INTERNAL_ERROR);
+    zassert_equal(mn_recorder_start(new_params(), MN_STORAGE_OK, 50), -EIO);
+    zassert_false(mn_recorder_active());
+    mn_fault_clear();
+    read_back(id, &rb);
+    zassert_true(rb.trailer, "closed properly");
+    zassert_equal(rb.packets, 0);
+}
+
+/* A write that fails mid-recording ends it, with what was written kept. */
+ZTEST(recorder, test_storage_failure_ends_the_recording)
+{
+    int err = 0;
+
+    zassert_ok(mn_recorder_start(new_params(), MN_STORAGE_OK, 50));
+    mn_fault_status("fs_write", 1, -EIO); /* the first chunk */
+    /* Fed a little at a time, so the storage thread keeps up and the
+     * encoder hears of the failure from the sink. */
+    enum mn_recorder_end why = MN_REC_END_NONE;
+
+    for (uint32_t b = 50; why == MN_REC_END_NONE && b < 20 * MAX_BLOCKS; b += 50) {
+        atomic_set(&fake.allowed, b);
+        k_msleep(20);
+        why = mn_recorder_poll(MN_STORAGE_OK, 100, &err);
+    }
+    zassert_equal(why, MN_REC_END_FAULT);
+    zassert_equal(err, -EIO);
+    zassert_true(mn_fault_fired());
+    mn_fault_clear();
+    zassert_false(mn_recorder_active());
+}
+
+/* A flash that stalls: the ring between the threads fills, the recording
+ * ends (-ENOBUFS), and the close waits for the ring to drain. */
+ZTEST(recorder, test_stalled_flash_fills_the_ring)
+{
+    struct readback rb;
+    const uint64_t id = next_id;
+    int err = 0;
+
+    zassert_ok(mn_recorder_start(new_params(), MN_STORAGE_OK, 50));
+    mn_fault_delay("fs_write", 1, 3000);
+    atomic_set(&fake.allowed, 10 * MAX_BLOCKS);
+    zassert_equal(poll_until_end(&err), MN_REC_END_FAULT);
+    zassert_equal(err, -ENOBUFS);
+    mn_fault_clear();
+    read_back(id, &rb);
+    zassert_true(rb.trailer);
+    zassert_true(rb.packets > 100, "%u packets kept", rb.packets);
 }
 
 ZTEST_SUITE(recorder, NULL, setup, before, NULL, NULL);

@@ -290,6 +290,123 @@ TEST_F(ContextTest, BadRequests) {
   EXPECT_EQ(CallRaw("recordings.list@1", ""), MN_OK);
 }
 
+// A recording planned into an email still missing its body, and an action
+// of a type no connector has registered.
+std::int64_t SeedPlan(st::Db &db, std::int64_t recording) {
+  const json email = {{"connector", "email"},
+                      {"type", "send_email"},
+                      {"schema_version", 1},
+                      {"params", {{"to", {"jeff@example.com"}}, {"subject", "Budget"}}},
+                      {"missing_fields", {"body_markdown"}}};
+  EXPECT_TRUE(st::SavePlan(db, recording,
+                           {{.kind = "todo",
+                             .text = "email Jeff",
+                             .said = "email Jeff",
+                             .start_ms = 0,
+                             .end_ms = 1,
+                             .connector = "email",
+                             .action_type = "send_email",
+                             .draft_json = email.dump(),
+                             .intent = "email.send_email"},
+                            {.kind = "todo",
+                             .text = "post it",
+                             .said = "post it",
+                             .start_ms = 2,
+                             .end_ms = 3,
+                             .connector = "slack",
+                             .action_type = "post",
+                             .draft_json = "{}",
+                             .intent = "slack.post"}},
+                           5)
+                  .value());
+  return st::ListActions(db, recording).value().at(0).id;
+}
+
+TEST_F(ContextTest, MovingAnAction) {
+  st::Db db = Side();
+  const std::int64_t id = SeedPlan(db, SeedRecording(db, 2));
+  const auto move = [&](const std::string &m, int rev, const json &extra = json::object()) {
+    json p = extra;
+    p["action"] = id;
+    p["move"] = m;
+    p["rev"] = rev;
+    return Call("actions.move@1", p.dump());
+  };
+
+  const json listed = Call("actions.list@1").body["actions"];
+  ASSERT_EQ(listed.size(), 2U);
+  EXPECT_EQ(listed[0]["risk"], "high") << "the registry's, for sending email";
+  EXPECT_EQ(listed[0]["confirmed_revision"], nullptr);
+  EXPECT_EQ(listed[0]["idempotency_key"].get<std::string>().size(), 32U);
+  EXPECT_EQ(listed[1]["risk"], nullptr) << "no connector registered slack";
+  EXPECT_EQ(listed[0]["last_run"], nullptr);
+
+  // Bad requests.
+  EXPECT_EQ(Call("actions.move@1", R"({"rev":1,"move":"edit"})").status, MN_E_INVALID);
+  EXPECT_EQ(Call("actions.move@1", R"({"action":1,"move":"edit"})").status, MN_E_INVALID);
+  EXPECT_EQ(move("leap", 1).status, MN_E_INVALID);
+  EXPECT_EQ(Call("actions.move@1", R"({"action":1,"rev":1,"move":3})").status, MN_E_INVALID);
+  EXPECT_EQ(Call("actions.move@1", R"({"action":99,"rev":1,"move":"edit"})").status,
+            MN_E_NOT_FOUND);
+  EXPECT_EQ(move("edit", 1).status, MN_E_INVALID) << "no draft";
+  EXPECT_EQ(move("edit", 1, {{"draft", {{"connector", "github"}, {"type", "send_email"}}}}).status,
+            MN_E_INVALID)
+      << "another kind of action";
+  EXPECT_EQ(move("succeed", 1, {{"result", "x"}}).status, MN_E_INVALID);
+  EXPECT_EQ(move("fail", 1, {{"error", 3}}).status, MN_E_INVALID);
+
+  // Unfinished: it can't be confirmed.
+  auto r = move("confirm", 1);
+  EXPECT_EQ(r.status, MN_E_INVALID);
+  EXPECT_EQ(r.body["error"]["code"], "invalid_draft");
+  EXPECT_TRUE(r.body["error"]["message"].get<std::string>().contains("/body_markdown"))
+      << r.body.dump();
+
+  // Finished by the user, then confirmed, run and undone.
+  const json done = {{"connector", "email"},
+                     {"type", "send_email"},
+                     {"schema_version", 1},
+                     {"params",
+                      {{"to", {"jeff@example.com"}},
+                       {"subject", "Budget"},
+                       {"body_markdown", "The numbers are in."}}}};
+  r = move("edit", 1, {{"draft", done}});
+  ASSERT_EQ(r.status, MN_OK) << r.body.dump();
+  EXPECT_EQ(r.body["state"], "editing");
+  EXPECT_EQ(r.body["revision"], 2);
+  EXPECT_EQ(r.body["author"], "user");
+  EXPECT_EQ(r.body["execution"], nullptr);
+  r = move("confirm", 1);
+  EXPECT_EQ(r.body["error"]["code"], "stale_revision");
+  r = move("confirm", 2);
+  ASSERT_EQ(r.status, MN_OK) << r.body.dump();
+  EXPECT_EQ(r.body["from"], "editing");
+  EXPECT_EQ(r.body["to"], "confirming");
+  EXPECT_EQ(r.body["confirmed_revision"], 2);
+  r = move("start", 2);
+  ASSERT_EQ(r.status, MN_OK);
+  EXPECT_TRUE(r.body["execution"].is_number());
+  EXPECT_EQ(r.body["last_run"]["outcome"], nullptr) << "running";
+  r = move("succeed", 2, {{"result", {{"message_id", "<m1@micnote>"}}}});
+  ASSERT_EQ(r.status, MN_OK);
+  EXPECT_EQ(r.body["last_run"]["outcome"], "done");
+  EXPECT_EQ(r.body["last_run"]["result"]["message_id"], "<m1@micnote>");
+  EXPECT_EQ(r.body["last_run"]["rev"], 2);
+  EXPECT_EQ(r.body["last_run"]["error"], nullptr);
+  EXPECT_EQ(Call("actions.list@1").body["actions"][0]["last_run"]["outcome"], "done");
+  ASSERT_EQ(move("undo", 2).status, MN_OK);
+  r = move("discard", 2);
+  EXPECT_EQ(r.body["error"]["code"], "not_allowed");
+  EXPECT_TRUE(r.body["error"]["message"].get<std::string>().contains("undone"));
+  bool changed = false;
+  for (const auto &e : events()) {
+    const json ev = json::parse(e);
+    changed = changed || (ev["type"] == "action.changed" && ev["action"] == id &&
+                          ev["state"] == "confirming" && ev["revision"] == 2);
+  }
+  EXPECT_TRUE(changed);
+}
+
 TEST_F(ContextTest, StoreErrorsAreReportedNotThrown) {
   // Every method that reads the store, with its first database call failing.
   for (const char *m : {"devices.list@1", "recordings.list@1", "settings.get@1", "settings.set@1",
@@ -314,6 +431,35 @@ TEST_F(ContextTest, StoreErrorsAreReportedNotThrown) {
     st::Db::FailAfter(1);
     EXPECT_EQ(Call(m, R"({"id":1,"recording":1,"item":1})").status, MN_E_IO) << m;
     st::Db::FailAfter(0);
+  }
+  // Moving, listing and getting actions failing at each of their database
+  // calls, each time on a fresh action (a move that committed before the
+  // failure has moved it on).
+  {
+    st::Db side = Side();
+    std::int64_t rec = 1000;  // clear of the delete sweep's recordings below
+    for (const char *m : {"confirm", "discard", "list", "get"}) {
+      for (int n = 1; n < 30; ++n) {
+        const std::int64_t row = SeedRecording(side, ++rec);
+        const std::int64_t id = SeedPlan(side, row);
+        const std::string mv = m;
+        st::Db::FailAfter(n);
+        Result r{.status = MN_OK, .body = {}};
+        if (mv == "list") {
+          r = Call("actions.list@1", json{{"recording", row}}.dump());
+        } else if (mv == "get") {
+          r = Call("actions.get@1", json{{"id", id}}.dump());
+        } else {
+          r = Call("actions.move@1", json{{"action", id}, {"rev", 1}, {"move", m}}.dump());
+        }
+        const bool untouched = st::Db::FaultPending();
+        st::Db::FailAfter(0);
+        if (untouched) {
+          break;
+        }
+        EXPECT_NE(r.status, MN_OK) << m << " " << n;
+      }
+    }
   }
   // Delete failing at each of its database calls after the lookup.
   st::Db db = Side();

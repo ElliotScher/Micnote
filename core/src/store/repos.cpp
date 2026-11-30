@@ -1,6 +1,7 @@
 #include "store/repos.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
 #include "crypto/psa.hpp"
@@ -435,7 +436,8 @@ std::string NewIdempotencyKey() {
 
 constexpr const char *kActionCols =
     "SELECT a.id, a.item_id, i.recording_id, a.connector, a.action_type, a.state, "
-    "a.current_revision, r.author, r.payload_json, a.updated_at FROM actions a "
+    "a.current_revision, r.author, r.payload_json, a.updated_at, a.confirmed_rev, "
+    "a.idempotency_key FROM actions a "
     "JOIN items i ON i.id = a.item_id "
     "JOIN action_revisions r ON r.action_id = a.id AND r.rev = a.current_revision ";
 
@@ -450,7 +452,9 @@ StoredAction ReadAction(const Stmt &s) {
                       .revision = s.Int(6),
                       .author = s.Text(7),
                       .payload_json = s.Text(8),
-                      .updated_at = s.Int(9)};
+                      .updated_at = s.Int(9),
+                      .confirmed_revision = s.OptInt(10),
+                      .idempotency_key = s.Text(11)};
 }
 // GCOVR_EXCL_BR_STOP
 
@@ -558,6 +562,18 @@ DbResult<std::optional<StoredItem>> GetItem(Db &db, std::int64_t id) {
   return ReadItem(s);
 }
 
+DbResult<std::optional<std::string>> CurrentDraft(Db &db, std::int64_t item) {
+  MN_TRY_ASSIGN(s, db.Prepare("SELECT r.payload_json FROM actions a JOIN action_revisions r ON "
+                              "r.action_id = a.id AND r.rev = a.current_revision WHERE a.item_id = "
+                              "? ORDER BY a.id LIMIT 1"));
+  s.Bind(1, item);
+  MN_TRY_ASSIGN(row, s.Step());
+  if (!row) {
+    return std::nullopt;
+  }
+  return s.Text(0);
+}
+
 DbResult<std::optional<std::int64_t>> AddDraftRevision(
     Db &db, std::int64_t item, const std::string &connector, const std::string &type,
     const std::string &author, const std::string &payload_json, std::int64_t now) {
@@ -573,7 +589,9 @@ DbResult<std::optional<std::int64_t>> AddDraftRevision(
   std::int64_t action = 0;
   std::int64_t rev = 1;
   if (has) {
-    if (q.Text(1) != "draft") {
+    // A redraft (the user asked for one) may replace the user's own edits;
+    // nothing once it's confirmed.
+    if (const std::string state = q.Text(1); state != "draft" && state != "editing") {
       return std::nullopt;
     }
     action = q.Int(0);
@@ -666,6 +684,176 @@ DbResult<std::optional<StoredAction>> GetAction(Db &db, std::int64_t id) {
     return std::nullopt;
   }
   return ReadAction(s);
+}
+
+DbResult<std::expected<MoveOutcome, MoveRefusal>> MoveAction(Db &db, const MoveRequest &req,
+                                                             std::int64_t now) {
+  using actions::Move;
+  using Done = std::expected<MoveOutcome, MoveRefusal>;
+  const auto refused = [](MoveRefusal r) { return Done(std::unexpected(r)); };
+  MN_TRY_ASSIGN(txn, Txn::Begin(db));
+  MN_TRY_ASSIGN(q, db.Prepare("SELECT state, current_revision, confirmed_rev, connector "
+                              "FROM actions WHERE id = ?"));
+  q.Bind(1, req.action);
+  MN_TRY_ASSIGN(found, q.Step());
+  if (!found) {
+    return refused(MoveRefusal::kNoAction);
+  }
+  const auto from = actions::ParseState(q.Text(0));
+  const std::int64_t current = q.Int(1);
+  const std::optional<std::int64_t> confirmed = q.OptInt(2);
+  const std::string connector = q.Text(3);
+  // A state this version doesn't know (or the planner's old 'confirmed')
+  // allows nothing.
+  const auto to = from ? actions::Next(*from, req.move) : std::nullopt;
+  if (!to) {
+    return refused(MoveRefusal::kNotAllowed);
+  }
+  if (req.rev != current) {
+    return refused(MoveRefusal::kStaleRevision);
+  }
+  // Runs only ever use the confirmed revision. (Nothing can be edited after
+  // confirming, so it's the current one too: this is the second check.)
+  // GCOVR_EXCL_START: see above; no test can confirm one revision and run another.
+  if (actions::StartsExecution(req.move) && confirmed != current) {
+    return refused(MoveRefusal::kStaleRevision);
+  }
+  // GCOVR_EXCL_STOP
+
+  MoveOutcome out{.from = *from, .to = *to, .revision = current};
+  if (req.move == Move::kEdit) {
+    out.revision = current + 1;
+    MN_TRY_ASSIGN(r, db.Prepare("INSERT INTO action_revisions (action_id, rev, author, "
+                                "payload_json, created_at) VALUES (?, ?, 'user', ?, ?)"));
+    MN_TRY(r.Bind(1, req.action)
+               .Bind(2, out.revision)
+               .Bind(3, std::string_view(req.payload_json))
+               .Bind(4, now)
+               .Run());
+  }
+  // Confirming fixes the revision; going back to editing, or discarding,
+  // forgets it; every other move keeps it.
+  std::optional<std::int64_t> new_confirmed = confirmed;
+  if (req.move == Move::kConfirm) {
+    new_confirmed = current;
+  } else if (*to == actions::State::kEditing || req.move == Move::kDiscard) {
+    new_confirmed.reset();
+  }
+  MN_TRY_ASSIGN(u, db.Prepare("UPDATE actions SET state = ?, current_revision = ?, "
+                              "confirmed_rev = ?, updated_at = ? WHERE id = ?"));
+  MN_TRY(u.Bind(1, actions::ToString(*to))
+             .Bind(2, out.revision)
+             .Bind(3, new_confirmed)
+             .Bind(4, now)
+             .Bind(5, req.action)
+             .Run());
+
+  if (actions::StartsExecution(req.move)) {
+    MN_TRY_ASSIGN(e, db.Prepare("INSERT INTO executions (action_id, rev, started_at) "
+                                "VALUES (?, ?, ?)"));
+    MN_TRY(e.Bind(1, req.action).Bind(2, current).Bind(3, now).Run());
+    out.execution = db.LastInsertRowid();
+  } else if (actions::EndsExecution(req.move) || req.move == Move::kUndo) {
+    MN_TRY_ASSIGN(e, db.Prepare("SELECT id FROM executions WHERE action_id = ? "
+                                "ORDER BY id DESC LIMIT 1"));
+    e.Bind(1, req.action);
+    MN_TRY_ASSIGN(has, e.Step());
+    // GCOVR_EXCL_START: executing and done are reached only by a run starting.
+    if (!has) {
+      return refused(MoveRefusal::kNotAllowed);
+    }
+    // GCOVR_EXCL_STOP
+    out.execution = e.Int(0);
+    if (req.move == Move::kUndo) {
+      MN_TRY_ASSIGN(f, db.Prepare("UPDATE executions SET outcome = 'undone' WHERE id = ?"));
+      MN_TRY(f.Bind(1, out.execution).Run());
+    } else {
+      MN_TRY_ASSIGN(f, db.Prepare("UPDATE executions SET finished_at = ?, outcome = ?, "
+                                  "result_json = ?, error = ? WHERE id = ?"));
+      const std::string_view result =
+          req.result_json.empty() ? std::string_view("{}") : std::string_view(req.result_json);
+      f.Bind(1, now).Bind(2, actions::ToString(*to)).Bind(3, result).Bind(5, out.execution);
+      if (req.error.empty()) {
+        f.BindNull(4);
+      } else {
+        f.Bind(4, std::string_view(req.error));
+      }
+      MN_TRY(f.Run());
+    }
+  }
+
+  // Who: the user, or the connector reporting how its run went.
+  const bool reported = actions::EndsExecution(req.move) || req.move == Move::kUndo;
+  std::string detail = R"({"action":)" + std::to_string(req.action) + R"(,"rev":)" +
+                       std::to_string(out.revision) + R"(,"from":")" +
+                       std::string(actions::ToString(*from)) + R"(","to":")" +
+                       std::string(actions::ToString(*to)) + R"(")";
+  if (out.execution != 0) {
+    detail += R"(,"execution":)" + std::to_string(out.execution);
+  }
+  detail += '}';
+  std::string actor = "user";
+  if (reported) {
+    actor = "connector." + connector;
+  }
+  const std::string event = "action." + std::string(actions::ToString(req.move));
+  MN_TRY(AddAudit(db, now, actor, event, detail));
+  MN_TRY(txn.Commit());
+  return out;
+}
+
+DbResult<std::optional<Execution>> LastExecution(Db &db, std::int64_t action) {
+  MN_TRY_ASSIGN(s,
+                db.Prepare("SELECT id, rev, started_at, finished_at, outcome, result_json, "
+                           "error FROM executions WHERE action_id = ? ORDER BY id DESC LIMIT 1"));
+  s.Bind(1, action);
+  MN_TRY_ASSIGN(row, s.Step());
+  if (!row) {
+    return std::nullopt;
+  }
+  // GCOVR_EXCL_BR_START: as for ReadDevice.
+  return Execution{.id = s.Int(0),
+                   .rev = s.Int(1),
+                   .started_at = s.Int(2),
+                   .finished_at = s.OptInt(3),
+                   .outcome = s.Text(4),
+                   .result_json = s.IsNull(5) ? "{}" : s.Text(5),
+                   .error = s.Text(6)};
+  // GCOVR_EXCL_BR_STOP
+}
+
+DbResult<std::int64_t> RecoverActions(Db &db, std::int64_t now) {
+  MN_TRY_ASSIGN(txn, Txn::Begin(db));
+  std::int64_t moved = 0;
+  for (const auto &[from, to, why] :
+       {std::tuple{"pending", "confirming", "the app closed during the send window"},
+        std::tuple{"executing", "failed_retryable", "the app closed while it ran"}}) {
+    MN_TRY_ASSIGN(s, db.Prepare("UPDATE actions SET state = ?, updated_at = ? WHERE state = ? "
+                                "RETURNING id"));
+    s.Bind(1, std::string_view(to)).Bind(2, now).Bind(3, std::string_view(from));
+    std::vector<std::int64_t> ids;
+    for (;;) {
+      MN_TRY_ASSIGN(row, s.Step());
+      if (!row) {
+        break;
+      }
+      ids.push_back(s.Int(0));
+    }
+    for (const std::int64_t id : ids) {
+      if (std::string_view(to) == "failed_retryable") {
+        MN_TRY_ASSIGN(e, db.Prepare("UPDATE executions SET finished_at = ?, outcome = "
+                                    "'failed_retryable', error = ? WHERE action_id = ? AND "
+                                    "finished_at IS NULL"));
+        MN_TRY(e.Bind(1, now).Bind(2, std::string_view(why)).Bind(3, id).Run());
+      }
+      MN_TRY(AddAudit(db, now, "core", "action.recovered",
+                      R"({"action":)" + std::to_string(id) + R"(,"from":")" + from + R"(","to":")" +
+                          to + R"("})"));
+      ++moved;
+    }
+  }
+  MN_TRY(txn.Commit());
+  return moved;
 }
 
 DbResult<std::int64_t> EnqueueJob(Db &db, const std::string &kind,

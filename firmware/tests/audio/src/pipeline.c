@@ -218,6 +218,13 @@ ZTEST(pipeline, test_bad_arguments)
     zassert_equal(mn_audio_start(&mono3, &cfg), -EINVAL);
     zassert_equal(mn_audio_start(NULL, &cfg), -EINVAL);
     zassert_equal(mn_audio_start(&src, NULL), -EINVAL);
+    struct mn_audio_source no_read = src;
+    struct mn_audio_source no_release = src;
+
+    no_read.read = NULL;
+    no_release.release = NULL;
+    zassert_equal(mn_audio_start(&no_read, &cfg), -EINVAL);
+    zassert_equal(mn_audio_start(&no_release, &cfg), -EINVAL);
 
     struct mn_audio_config bad = cfg;
 

@@ -337,6 +337,23 @@ int hl_open(struct bt_conn *conn, enum hl_transport t, uint16_t psm)
 
     /* GATT: find ctrl and data, then subscribe to data (its CCC follows its
      * value handle). */
+    hl_gatt_find(conn);
+    memset(&sub, 0, sizeof(sub));
+    sub.notify = on_notify;
+    sub.subscribe = on_subscribed;
+    sub.value = BT_GATT_CCC_NOTIFY;
+    sub.value_handle = data_handle;
+    sub.ccc_handle = data_handle + 1;
+    k_sem_reset(&sub_done);
+    TEST_ASSERT(bt_gatt_subscribe(conn, &sub) == 0, "subscribe");
+    TEST_ASSERT(k_sem_take(&sub_done, K_SECONDS(10)) == 0, "subscribe timed out");
+    return 0;
+}
+
+void hl_gatt_find(struct bt_conn *conn)
+{
+    mode = HL_GATT;
+    stream_conn = conn;
     ctrl_handle = 0;
     data_handle = 0;
     memset(&disc, 0, sizeof(disc));
@@ -348,16 +365,6 @@ int hl_open(struct bt_conn *conn, enum hl_transport t, uint16_t psm)
     TEST_ASSERT(bt_gatt_discover(conn, &disc) == 0, "discover");
     TEST_ASSERT(k_sem_take(&disc_done, K_SECONDS(10)) == 0, "discover timed out");
     TEST_ASSERT(ctrl_handle != 0 && data_handle != 0, "ctrl/data not found");
-    memset(&sub, 0, sizeof(sub));
-    sub.notify = on_notify;
-    sub.subscribe = on_subscribed;
-    sub.value = BT_GATT_CCC_NOTIFY;
-    sub.value_handle = data_handle;
-    sub.ccc_handle = data_handle + 1;
-    k_sem_reset(&sub_done);
-    TEST_ASSERT(bt_gatt_subscribe(conn, &sub) == 0, "subscribe");
-    TEST_ASSERT(k_sem_take(&sub_done, K_SECONDS(10)) == 0, "subscribe timed out");
-    return 0;
 }
 
 static int send_bytes(const uint8_t *data, size_t len)
@@ -463,4 +470,60 @@ void hl_interval(uint16_t *interval, uint16_t *latency)
 {
     *interval = last_interval;
     *latency = last_latency;
+}
+
+/* ---- for the puck's error paths (host.c, step 5) ------------------------ */
+
+int hl_send_raw(const uint8_t *data, size_t len)
+{
+    return send_bytes(data, len);
+}
+
+int hl_gatt_write(struct bt_conn *conn, const uint8_t *data, size_t len)
+{
+    return bt_gatt_write_without_response(conn, ctrl_handle, data, (uint16_t)len, false);
+}
+
+void hl_l2cap_close(void)
+{
+    (void)bt_l2cap_chan_disconnect(&chan.chan);
+    k_msleep(200);
+}
+
+static struct bt_l2cap_le_chan second;
+static K_SEM_DEFINE(second_up, 0, 1);
+
+static void second_connected(struct bt_l2cap_chan *c)
+{
+    ARG_UNUSED(c);
+    k_sem_give(&second_up);
+}
+
+static const struct bt_l2cap_chan_ops second_ops = {.connected = second_connected};
+
+int hl_open_second(struct bt_conn *conn, uint16_t psm)
+{
+    memset(&second, 0, sizeof(second));
+    second.chan.ops = &second_ops;
+    second.rx.mtu = BT_L2CAP_RX_MTU;
+    k_sem_reset(&second_up);
+    const int err = bt_l2cap_chan_connect(conn, &second.chan, psm);
+
+    if (err != 0) {
+        return err;
+    }
+    return k_sem_take(&second_up, K_SECONDS(5)) == 0 ? 0 : -ETIMEDOUT;
+}
+
+bool hl_wait_disconnected(struct bt_conn *conn, uint32_t ms)
+{
+    for (uint32_t t = 0; t < ms; t += 50) {
+        struct bt_conn_info info;
+
+        if (bt_conn_get_info(conn, &info) != 0 || info.state == BT_CONN_STATE_DISCONNECTED) {
+            return true;
+        }
+        k_msleep(50);
+    }
+    return false;
 }

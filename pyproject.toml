@@ -1,4 +1,5 @@
-# Config for the repo's Python build tooling (proto/regen.py and its tests).
+# Config for the repo's Python build tooling (proto/regen.py, tools/
+# coverage_gate.py, and their tests).
 # Not a package: nothing here is installed or shipped. Standard library only,
 # runnable on tools/versions.env's PYTHON_MIN.
 
@@ -12,10 +13,12 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM", "PTH", "RUF"]
 
 # Coverage gate, as for the C++ (gcovr.cfg): every line and branch of the
 # tooling is tested. CI runs:
-#   coverage run -m unittest discover -s proto -p "test_*.py" && coverage report
+#   coverage run -m unittest discover -s proto -p "test_*.py"
+#   coverage run -a -m unittest discover -s tools -p "test_*.py"
+#   coverage report
 [tool.coverage.run]
 branch = true
-source = ["proto"]
+source = ["proto", "tools"]
 
 [tool.coverage.report]
 fail_under = 100

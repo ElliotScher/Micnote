@@ -354,7 +354,9 @@ namespace {
 std::string Words(const Item &item, const std::string &instruction, const json &current) {
   std::string words = item.said + " . " + instruction;
   if (current.is_object() && current.contains("params")) {
-    words += " . " + current["params"].dump(-1, ' ', false, json::error_handler_t::replace);
+    words +=
+        " . " +
+        WithoutUserOnly(current["params"]).dump(-1, ' ', false, json::error_handler_t::replace);
   }
   return words;
 }  // GCOVR_EXCL_LINE: gcc's exception cleanup
@@ -372,7 +374,8 @@ LlmRequest DraftRequest(const Item &item, const json &context, const PlannerOpti
   r.user = "<item>" + Plain(item.said) + "</item>\n<context>" + facts + "</context>";
   if (current.is_object() && current.contains("params")) {
     r.user += "\n<draft>" +
-              Plain(current["params"].dump(-1, ' ', false, json::error_handler_t::replace)) +
+              Plain(WithoutUserOnly(current["params"])
+                        .dump(-1, ' ', false, json::error_handler_t::replace)) +
               "</draft>";
   }
   if (!instruction.empty()) {
@@ -402,6 +405,8 @@ std::expected<json, LlmError> Draft(Llm &llm, const Item &item, const json &cont
 }
 
 void Ground(json &draft, const ActionType &action, const std::string &said, const json &context) {
+  // Never the model's, whatever it answered (grammar.hpp).
+  draft["params"] = WithoutUserOnly(draft["params"]);
   const std::string words = Lowered(said);
   const auto text = [](const json &v) {
     return Lowered(v.is_string() ? v.get<std::string>() : v.dump());

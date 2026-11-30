@@ -20,6 +20,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Action:** in Micnote, a concrete task drafted from something you said: "email Jeff about the budget" becomes a ready-to-send email draft. You review and confirm it, and the app does it for you. See [action schema](action-schema.md).
 
+**Action lifecycle:** the steps every action goes through: drafted, edited, confirmed, run, done (or failed, or undone, or discarded). *In Micnote:* the core keeps each action's step and allows only the moves that make sense from it, so nothing runs that you didn't confirm, and every run is recorded. See `core/src/actions/lifecycle.hpp`.
+
 **Action schema, registry:** the precise description of every kind of action (what fields an email has, which are required, and so on). The *registry* is the list of all of them. The same descriptions drive the AI that drafts actions, the checks that validate them and the screens that edit them.
 
 **Advertising (Bluetooth):** a Bluetooth device announcing "I'm here" so others can find and connect to it. *In Micnote:* the puck advertises only when it needs to (snapped onto a phone, button pressed, or just after a recording), so it can't easily be tracked.
@@ -108,7 +110,7 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Core library, `libmicnote`:** the shared engine of Micnote, written in C++: syncing with the puck, decrypting, storing, transcribing and planning. Every app (phone or desktop) uses the same core.
 
-**Coverage (line, function, branch):** how much of the code the tests actually run. *Line* coverage counts lines, *function* coverage counts functions, and *branch* coverage counts both sides of every decision (the "if" and the "else"). *In Micnote:* CI requires 100% of all three for the core's own code.
+**Coverage (line, function, branch), coverage gate:** how much of the code the tests actually run. *Line* coverage counts lines, *function* coverage counts functions, and *branch* coverage counts both sides of every decision (the "if" and the "else"). A *coverage gate* is a CI check that fails a change when coverage drops. *In Micnote:* every part of the project (core, firmware, app, tooling) must be 100% covered; see [Testing and coverage](testing.md).
 
 **CPL (Component Placement List):** a file telling a board assembler where each part goes on a circuit board.
 
@@ -162,9 +164,13 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Event (C ABI):** a message the core sends to the app on its own, such as "job 7 is 42% done".
 
+**Exclusion marker (coverage):** a comment in the code that tells the coverage tools to leave a line out, such as `GCOVR_EXCL_LINE` in C or `// coverage:ignore-line` in Dart. *In Micnote:* allowed only for code no test can reach, with the reason beside it ([Testing and coverage](testing.md#exclusions)).
+
 ## F
 
 **Fab (fabrication):** the factory that makes circuit boards. "Send to fab" means order the boards.
+
+**Fault injection, fault sweep:** making a call that normally works (a write to flash, a crypto step) fail on purpose in a test, so the code that handles the failure runs too. A *fault sweep* fails each call of a scenario in turn: the first write, then the second, and so on. *In Micnote:* the firmware's tests do this with `firmware/tests/common/faults.h`.
 
 **Ferrite sheet:** a thin magnetic sheet placed behind a wireless-charging coil to guide the magnetic field and shield the parts behind it.
 
@@ -190,6 +196,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **GATT, characteristic:** GATT is how Bluetooth Low Energy devices expose data: a device offers *services*, each with *characteristics* (named values another device can read, write or subscribe to). *In Micnote:* the puck's control messages travel over a GATT characteristic.
 
+**gcov, gcovr, lcov:** *gcov* is the GCC compiler's coverage counter: a program built with `--coverage` records which lines and branches ran. *gcovr* turns those records into a report and can fail when coverage is too low. *lcov* is a common text format for coverage reports, which the Dart tools also write. *In Micnote:* the core's and the firmware's coverage gates use gcovr; `tools/coverage_gate.py` checks lcov reports.
+
 **GBNF grammar, structured outputs:** ways to force an AI model to produce text in an exact format (here, JSON matching an action schema) instead of free prose. GBNF is llama.cpp's grammar format; *structured outputs* is Claude's equivalent.
 
 **Gerbers:** the standard files that describe each layer of a circuit board for the factory.
@@ -211,6 +219,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 **Hash, SHA-256:** a hash is a short fingerprint of some data: change one bit of the data and the fingerprint changes completely, and nobody can make two different files with the same one. SHA-256 is the standard hash. *In Micnote:* used to check recordings, AI model downloads and releases weren't corrupted or tampered with.
 
 **HKDF:** a standard method for turning one secret into several separate keys for different purposes.
+
+**Hold to confirm:** a button you have to keep pressed for a moment (1.5 s) before it acts, so a slip of the finger can't do it. *In Micnote:* used for risky actions, like sending an email or approving code.
 
 **HMAC:** a hash combined with a secret key: only someone with the key can produce or check it. *In Micnote:* used in the challenge-response that starts each connection.
 
@@ -363,6 +373,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 **Schema:** a precise description of the structure of some data. See *JSON Schema* and *nanopb*.
 
 **SDK:** see *NCS*.
+
+**Send window:** a short wait (10 s for email) between confirming and really doing it, with an Undo button. *In Micnote:* if the app closes during the wait, nothing is sent; the action goes back to waiting for you.
 
 **Signing key:** the private key used to sign firmware or releases. Whoever holds it can produce "official" software, so it's guarded closely.
 

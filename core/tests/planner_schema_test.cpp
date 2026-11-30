@@ -262,6 +262,23 @@ TEST(Drafts, GoodOnesPass) {
   EXPECT_EQ(Errors(Draft("tasks", "create_reminder", {{"title", "Milk"}})), "");
 }
 
+TEST(Drafts, Attachments) {
+  const json file = {{"name", "a.pdf"},
+                     {"path", "/home/me/a.pdf"},
+                     {"size", 1200},
+                     {"sha256", std::string(64, 'a')}};
+  EXPECT_EQ(With(Email(), "/attachments", json::array({file})), "");
+  json bad = file;
+  bad["size"] = "big";
+  EXPECT_NE(With(Email(), "/attachments", json::array({bad})), "");
+  bad = file;
+  bad.erase("sha256");
+  EXPECT_NE(With(Email(), "/attachments", json::array({bad})), "");
+  bad = file;
+  bad["extra"] = 1;
+  EXPECT_NE(With(Email(), "/attachments", json::array({bad})), "");
+}
+
 TEST(Drafts, TheEnvelope) {
   EXPECT_EQ(Errors(json::array()), ":type");
   EXPECT_EQ(Errors(Draft("email", "wipe_inbox", json::object())), ":unknown_action");

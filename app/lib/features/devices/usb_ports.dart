@@ -3,15 +3,17 @@
 // on Windows (which has no directory to look in, so it's typed).
 import 'dart:io';
 
-List<String> likelyUsbPorts() {
-  final (dir, prefixes) = Platform.isMacOS
-      ? ('/dev', ['cu.usbmodem'])
-      : Platform.isLinux
-      ? ('/dev', ['ttyACM', 'ttyUSB'])
-      : ('', <String>[]);
-  if (dir.isEmpty) return const [];
+/// The likely ports, sorted. [os] (Platform.operatingSystem's names) and
+/// [dev] are this computer's unless a test gives others.
+List<String> likelyUsbPorts({String? os, String dev = '/dev'}) {
+  final prefixes = switch (os ?? Platform.operatingSystem) {
+    'macos' => const ['cu.usbmodem'],
+    'linux' => const ['ttyACM', 'ttyUSB'],
+    _ => const <String>[],
+  };
+  if (prefixes.isEmpty) return const [];
   try {
-    return Directory(dir)
+    return Directory(dev)
         .listSync(followLinks: false)
         .map((e) => e.path)
         .where((p) => prefixes.any((x) => p.split('/').last.startsWith(x)))

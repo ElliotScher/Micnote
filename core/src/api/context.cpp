@@ -13,7 +13,10 @@
 #include <utility>
 #include <vector>
 
+#include "actions/lifecycle.hpp"
 #include "crypto/psa.hpp"
+#include "planner/action_validator.hpp"
+#include "planner/diff.hpp"
 #include "recording/ogg_writer.hpp"
 #include "recording/reader.hpp"
 #include "secrets/secrets.hpp"
@@ -49,6 +52,12 @@ void Deliver(mn_event_fn on_event, void *user_data, bool owned, const std::strin
   }
   std::memcpy(copy, event.c_str(), event.size() + 1);
   on_event(user_data, copy);
+}
+
+std::int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
 }
 
 ApiError Invalid(std::string message) {
@@ -373,17 +382,53 @@ std::expected<json, ApiError> JobsList(Context & /*ctx*/, store::Db &db, const j
   return json{{"jobs", out}};
 }
 
-json ActionJson(const store::StoredAction &a) {
-  return json{{"id", a.id},
-              {"item", a.item},
-              {"recording", a.recording},
-              {"connector", a.connector},
-              {"type", a.type},
-              {"state", a.state},
-              {"revision", a.revision},
-              {"author", a.author},
-              {"draft", json::parse(a.payload_json, nullptr, false)},
-              {"updated_at", a.updated_at}};
+// risk: the registry's for this draft (EffectiveRisk), never the draft's own
+// claim; null for an action type no connector has registered now.
+json ActionJson(const store::StoredAction &a, const planner::SchemaRegistry &registry) {
+  const json draft = json::parse(a.payload_json, nullptr, false);
+  const planner::ActionType *type = registry.Find(a.connector, a.type);
+  const auto params = draft.is_object() ? draft.find("params") : draft.end();
+  json risk = nullptr;
+  if (type != nullptr) {
+    risk = std::string(planner::ToString(
+        planner::EffectiveRisk(*type, params != draft.end() ? *params : json::object())));
+  }
+  return json{
+      {"id", a.id},
+      {"item", a.item},
+      {"recording", a.recording},
+      {"connector", a.connector},
+      {"type", a.type},
+      {"state", a.state},
+      {"revision", a.revision},
+      {"author", a.author},
+      {"draft", draft},
+      {"updated_at", a.updated_at},
+      {"confirmed_revision", a.confirmed_revision ? json(*a.confirmed_revision) : json(nullptr)},
+      {"idempotency_key", a.idempotency_key},
+      {"risk", risk}};
+}
+
+// ActionJson with its latest run: {id, rev, started_at, finished_at,
+// outcome, result, error}, or null if it hasn't run.
+std::expected<json, ApiError> ActionWithRun(store::Db &db, const store::StoredAction &a,
+                                            const planner::SchemaRegistry &registry) {
+  json out = ActionJson(a, registry);
+  const auto run = store::LastExecution(db, a.id);
+  if (!run) {
+    return std::unexpected(FromDb(run.error()));
+  }
+  out["last_run"] = nullptr;
+  if (const auto &r = *run) {
+    out["last_run"] = {{"id", r->id},
+                       {"rev", r->rev},
+                       {"started_at", r->started_at},
+                       {"finished_at", r->finished_at ? json(*r->finished_at) : json(nullptr)},
+                       {"outcome", r->outcome.empty() ? json(nullptr) : json(r->outcome)},
+                       {"result", json::parse(r->result_json, nullptr, false)},
+                       {"error", r->error.empty() ? json(nullptr) : json(r->error)}};
+  }
+  return out;
 }
 
 std::expected<json, ApiError> ItemsList(Context & /*ctx*/, store::Db &db, const json &p) {
@@ -409,7 +454,7 @@ std::expected<json, ApiError> ItemsList(Context & /*ctx*/, store::Db &db, const 
   return json{{"items", out}};
 }
 
-std::expected<json, ApiError> ActionsList(Context & /*ctx*/, store::Db &db, const json &p) {
+std::expected<json, ApiError> ActionsList(Context &ctx, store::Db &db, const json &p) {
   std::optional<std::int64_t> recording;
   if (p.contains("recording")) {
     const auto rec = IntParam(p, "recording");
@@ -422,14 +467,19 @@ std::expected<json, ApiError> ActionsList(Context & /*ctx*/, store::Db &db, cons
   if (!actions) {
     return std::unexpected(FromDb(actions.error()));
   }
+  const auto registry = ctx.schemas().Snapshot();
   json out = json::array();
   for (const auto &a : *actions) {
-    out.push_back(ActionJson(a));
+    auto one = ActionWithRun(db, a, *registry);
+    if (!one) {
+      return std::unexpected(one.error());
+    }
+    out.push_back(std::move(*one));
   }
   return json{{"actions", out}};
 }
 
-std::expected<json, ApiError> ActionsGet(Context & /*ctx*/, store::Db &db, const json &p) {
+std::expected<json, ApiError> ActionsGet(Context &ctx, store::Db &db, const json &p) {
   const auto id = IntParam(p, "id");
   if (!id) {
     return std::unexpected(id.error());
@@ -441,7 +491,135 @@ std::expected<json, ApiError> ActionsGet(Context & /*ctx*/, store::Db &db, const
   if (!a->has_value()) {
     return std::unexpected(NotFound("no action " + std::to_string(*id)));
   }
-  return ActionJson(**a);
+  return ActionWithRun(db, **a, *ctx.schemas().Snapshot());
+}
+
+// One step of an action's life (actions/lifecycle.hpp):
+// {action, move, rev, draft? (edit), result? (succeed, fail, undo), error?}.
+// rev is the revision the app is showing; a move from a stale view is
+// refused. Confirming checks the draft in full first. Returns the action as
+// it now is, with {from, to, execution}, and emits action.changed.
+std::expected<json, ApiError> ActionsMove(Context &ctx, store::Db &db, const json &p) {
+  const auto id = IntParam(p, "action");
+  if (!id) {
+    return std::unexpected(id.error());
+  }
+  const auto rev = IntParam(p, "rev");
+  if (!rev) {
+    return std::unexpected(rev.error());
+  }
+  const auto move_it = p.find("move");
+  const auto move = move_it != p.end() && move_it->is_string()
+                        ? actions::ParseMove(move_it->get<std::string>())
+                        : std::nullopt;
+  if (!move) {
+    return std::unexpected(Invalid(R"("move" must be one of the moves in actions/lifecycle.hpp)"));
+  }
+  const auto action = store::GetAction(db, *id);
+  if (!action) {
+    return std::unexpected(FromDb(action.error()));
+  }
+  if (!action->has_value()) {
+    return std::unexpected(NotFound("no action " + std::to_string(*id)));
+  }
+  const store::StoredAction &a = **action;
+  store::MoveRequest req{.action = *id,
+                         .move = *move,
+                         .rev = *rev,
+                         .payload_json = {},
+                         .result_json = {},
+                         .error = {}};
+
+  if (*move == actions::Move::kEdit) {
+    const auto draft = p.find("draft");
+    // Saved as typed (autosave keeps unfinished work); checked in full at
+    // confirm. It stays the same kind of action.
+    if (draft == p.end() || !draft->is_object() ||
+        draft->value("connector", std::string()) != a.connector ||
+        draft->value("type", std::string()) != a.type) {
+      return std::unexpected(
+          Invalid(R"("draft" must be an object with this action's connector and type)"));
+    }
+    req.payload_json = draft->dump();
+  }
+  if (*move == actions::Move::kConfirm) {
+    const json draft = json::parse(a.payload_json, nullptr, false);
+    const auto item = store::GetItem(db, a.item);
+    if (!item) {
+      return std::unexpected(FromDb(item.error()));
+    }
+    const json context =
+        *item ? json::parse((*item)->context_json, nullptr, false) : json::object();
+    const auto lines = planner::PrLines(context);
+    const auto errors = planner::Validate(*ctx.schemas().Snapshot(), draft, planner::Stage::kFinal,
+                                          lines ? &*lines : nullptr);
+    if (!errors.empty()) {
+      std::string message = "the draft isn't complete:";
+      for (const auto &e : errors) {
+        message +=
+            " " + (e.path.empty() ? std::string("(draft)") : e.path) + ": " + e.message + ";";
+      }
+      return std::unexpected(
+          ApiError{.status = MN_E_INVALID, .code = "invalid_draft", .message = message});
+    }
+  }
+  for (const char *key : {"result", "error"}) {
+    const auto it = p.find(key);
+    if (it == p.end()) {
+      continue;
+    }
+    if (std::string_view(key) == "result" ? !it->is_object() : !it->is_string()) {
+      return std::unexpected(Invalid(R"("result" must be an object, "error" a string)"));
+    }
+    (std::string_view(key) == "result" ? req.result_json : req.error) =
+        it->is_string() ? it->get<std::string>() : it->dump();
+  }
+
+  const auto moved = store::MoveAction(db, req, ctx.Now());
+  if (!moved) {
+    return std::unexpected(FromDb(moved.error()));
+  }
+  if (!*moved) {
+    switch (moved->error()) {
+      case store::MoveRefusal::kNotAllowed:
+        return std::unexpected(ApiError{.status = MN_E_INVALID,
+                                        .code = "not_allowed",
+                                        .message = "can't " +
+                                                   std::string(actions::ToString(*move)) +
+                                                   " an action that is " + a.state});
+      case store::MoveRefusal::kStaleRevision:
+        return std::unexpected(ApiError{.status = MN_E_INVALID,
+                                        .code = "stale_revision",
+                                        .message = "the action has changed (revision " +
+                                                   std::to_string(a.revision) + "); reload it"});
+      case store::MoveRefusal::kNoAction:  // GCOVR_EXCL_LINE: looked up just above
+        break;                             // GCOVR_EXCL_LINE
+    }
+    return std::unexpected(NotFound("no action " + std::to_string(*id)));  // GCOVR_EXCL_LINE
+  }
+  const auto now = store::GetAction(db, *id);
+  if (!now || !now->has_value()) {
+    return std::unexpected(  // GCOVR_EXCL_LINE: it was just moved, under the same lock
+        ApiError{.status = MN_E_IO, .code = "store", .message = "the action vanished"});
+  }
+  const store::MoveOutcome &o = **moved;
+  // GCOVR_EXCL_START: gcc's exception cleanup for the json, which gcov
+  // counts as a line of its own.
+  ctx.Emit(json{{"type", "action.changed"},
+                {"action", *id},
+                {"state", actions::ToString(o.to)},
+                {"revision", o.revision}}
+               .dump());
+  // GCOVR_EXCL_STOP
+  auto full = ActionWithRun(db, **now, *ctx.schemas().Snapshot());
+  if (!full) {
+    return std::unexpected(full.error());
+  }
+  json out = std::move(*full);
+  out["from"] = actions::ToString(o.from);
+  out["to"] = actions::ToString(o.to);
+  out["execution"] = o.execution != 0 ? json(o.execution) : json(nullptr);
+  return out;
 }
 
 // The model the user picked for `kind` (the setting models.<kind>), if it's
@@ -645,6 +823,7 @@ const std::map<std::string, Handler, std::less<>> &Methods() {
       {"items.list@1", ItemsList},
       {"actions.list@1", ActionsList},
       {"actions.get@1", ActionsGet},
+      {"actions.move@1", ActionsMove},
 #if defined(MICNOTE_HAVE_CLOUD)
       {"planner.cloud_preview@1", CloudPreview},
 #endif
@@ -678,11 +857,7 @@ Context::Context(fs::path data_dir, std::unique_ptr<secrets::Secrets> secrets, s
   }
   device_ = options_.device ? *options_.device : models::ThisDevice();
   if (!options_.now) {
-    options_.now = [] {
-      return std::chrono::duration_cast<std::chrono::milliseconds>(
-                 std::chrono::system_clock::now().time_since_epoch())
-          .count();
-    };
+    options_.now = NowMs;
   }
   if (!options_.open) {
     options_.open = [](const std::string &path)
@@ -920,6 +1095,11 @@ std::expected<std::unique_ptr<Context>, ApiError> Context::Open(
   }
   if (auto migrated = store::Migrate(*db); !migrated) {
     return std::unexpected(FromDb(migrated.error()));
+  }
+  // Actions the app left mid-way when it last closed (actions/lifecycle.hpp).
+  if (auto recovered = store::RecoverActions(*db, options.now ? options.now() : NowMs());
+      !recovered) {
+    return std::unexpected(FromDb(recovered.error()));  // GCOVR_EXCL_LINE: just migrated
   }
   return std::unique_ptr<Context>(new Context(data_dir, std::move(secrets), std::move(*db),
                                               std::move(*registry), on_event, user_data,

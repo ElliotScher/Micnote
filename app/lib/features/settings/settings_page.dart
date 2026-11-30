@@ -1,10 +1,11 @@
-// Settings (stage 4 §3): the skeleton. Accounts, vocabulary and the rest
-// join it with the connectors that need them.
+// Settings (stage 4 §3): email accounts, AI models, privacy, about. Other
+// accounts and vocabulary join it with the connectors that need them.
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:micnote_core/micnote_core.dart';
 
 import '../../router.dart';
+import 'email_accounts_section.dart';
 import 'models_section.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -25,6 +26,8 @@ class SettingsPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
         children: [
+          heading('Email accounts'),
+          const EmailAccountsSection(),
           heading('AI models'),
           const ModelsSection(),
           heading('Privacy'),

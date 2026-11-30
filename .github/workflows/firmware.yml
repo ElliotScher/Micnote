@@ -8,6 +8,9 @@
 # - sim-e2e: micnote-cli syncs from that simulator (firmware/sim/e2e.py).
 # - bsim: BLE end to end in BabbleSim (firmware/bsim/run.py): the puck's BLE
 #   module against a simulated host and a stranger on one radio channel.
+# - coverage: the twister suites and the BabbleSim run again, with gcov;
+#   100% line, function and branch coverage of firmware/app/src together
+#   (firmware/gcovr.cfg, tools/coverage_gate.py, docs/testing.md).
 # - lint: clang-format on the firmware C (firmware/.clang-format).
 # external/ is cached keyed on firmware/west.yml, whose name-allowlist keeps
 # the checkout to the modules the builds use; shallow fetches keep it small.
@@ -17,12 +20,14 @@ on:
   push:
     paths:
       - firmware/**
+      - tools/coverage_gate.py
       - proto/**
       - tools/versions.env
       - .github/workflows/firmware.yml
   pull_request:
     paths:
       - firmware/**
+      - tools/coverage_gate.py
       - proto/**
       - tools/versions.env
       - .github/workflows/firmware.yml
@@ -160,6 +165,37 @@ jobs:
         with:
           name: bsim-logs
           path: bsim-logs/
+
+  # Coverage of the firmware (docs/testing.md): what the native_sim suites
+  # and the BabbleSim run reach, together, must be all of firmware/app/src.
+  coverage:
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ${{ needs.toolchain.outputs.image }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BSIM_OUT_PATH: ${{ github.workspace }}/external/tools/bsim
+      BSIM_COMPONENTS_PATH: ${{ github.workspace }}/external/tools/bsim/components
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/west-workspace
+      - name: Host compiler (32-bit) and make
+        run: apt-get update -q && apt-get install -yq --no-install-recommends gcc-multilib g++-multilib make
+      - name: Tests with coverage
+        run: west twister -T firmware/tests -p native_sim --inline-logs --enable-coverage -O build/twister-cov
+      - name: Build BabbleSim
+        run: make -C "$BSIM_OUT_PATH" everything -j"$(nproc)"
+      - name: BLE end to end with coverage
+        run: python3 firmware/bsim/run.py --coverage
+      - name: Coverage gate (100%, see firmware/gcovr.cfg)
+        run: |
+          gcovr_version="$(sed -n 's/^GCOVR_VERSION=\([^[:space:]#]*\).*/\1/p' tools/versions.env)"
+          python3 -m pip install --quiet "gcovr==$gcovr_version"
+          python3 -m gcovr --config firmware/gcovr.cfg --lcov build/fw.lcov build/twister-cov build/bsim-cov
+          python3 tools/coverage_gate.py --root firmware/app --src src --ext .c build/fw.lcov
 
   # micnote-cli against the simulator twister built (firmware/sim/e2e.py):
   # status, sync without ack, restart on the same flash, sync with ack, list.

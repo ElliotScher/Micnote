@@ -6,3 +6,7 @@ set(MICNOTE_APP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../app/src)
 
 target_include_directories(app PRIVATE ${MICNOTE_APP_SRC})
 target_sources(app PRIVATE src/main.c ${MICNOTE_APP_SRC}/timekeeping.c)
+
+# Failing settings calls on purpose, for the error paths (../common/faults.h).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../common/faults.cmake)
+micnote_faults(settings)

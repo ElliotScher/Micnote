@@ -28,6 +28,8 @@ std::vector<GpuDevice> GpuDevices() {
   for (std::size_t i = 0; i < ggml_backend_dev_count(); ++i) {
     ggml_backend_dev_t dev = ggml_backend_dev_get(i);
     const auto type = ggml_backend_dev_type(dev);
+    // GCOVR_EXCL_START: needs a GPU, which the coverage job hasn't (the asr
+    // job's Vulkan and Metal builds run this).
     if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
       continue;
     }
@@ -36,20 +38,23 @@ std::vector<GpuDevice> GpuDevices() {
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     out.push_back(GpuDevice{.backend = std::move(backend)});
   }
+  // GCOVR_EXCL_STOP
   return out;
-}
+}  // GCOVR_EXCL_LINE: gcc's exception cleanup of `out`
 
 }  // namespace
 
 std::vector<std::string> WhisperEngine::Backends() {
   std::vector<std::string> out = {"cpu"};
-  for (const GpuDevice &d : GpuDevices()) {
+  for (const GpuDevice &d : GpuDevices()) {  // GCOVR_EXCL_BR_LINE: a GPU's
+    // GCOVR_EXCL_START: a GPU's (see GpuDevices)
     if (std::ranges::find(out, d.backend) == out.end()) {
       out.push_back(d.backend);
     }
+    // GCOVR_EXCL_STOP
   }
   return out;
-}
+}  // GCOVR_EXCL_LINE: gcc's exception cleanup of `out`
 
 std::expected<std::unique_ptr<WhisperEngine>, AsrError> WhisperEngine::Load(
     const std::filesystem::path &model, const std::filesystem::path &vad_model,
@@ -63,18 +68,22 @@ std::expected<std::unique_ptr<WhisperEngine>, AsrError> WhisperEngine::Load(
     cparams.use_gpu = false;
   } else if (backend == "auto") {
     cparams.use_gpu = !gpus.empty();
+    // GCOVR_EXCL_START: a GPU's (see GpuDevices)
     if (!gpus.empty()) {
       chosen = gpus.front().backend;
       cparams.gpu_device = 0;
     }
+    // GCOVR_EXCL_STOP
   } else {
     const auto it = std::ranges::find(gpus, backend, &GpuDevice::backend);
-    if (it == gpus.end()) {
+    if (it == gpus.end()) {  // GCOVR_EXCL_BR_LINE: found only with a GPU
       return std::unexpected(AsrError::kBackend);
     }
+    // GCOVR_EXCL_START: a GPU's (see GpuDevices)
     cparams.use_gpu = true;
     cparams.gpu_device = static_cast<int>(it - gpus.begin());
     chosen = it->backend;
+    // GCOVR_EXCL_STOP
   }
   // whisper_full() loads the VAD model itself, on first use; loading it once
   // here too turns a bad path into kModel now rather than kFailed mid-job.
@@ -91,7 +100,8 @@ std::expected<std::unique_ptr<WhisperEngine>, AsrError> WhisperEngine::Load(
     return std::unexpected(AsrError::kModel);
   }
   return std::unique_ptr<WhisperEngine>(
-      new WhisperEngine(ctx, model.stem().string(), vad_model.string(), std::move(chosen)));
+      new WhisperEngine(ctx, model.stem().string(), vad_model.string(),
+                        std::move(chosen)));  // GCOVR_EXCL_BR_LINE: cleanup
 }
 
 WhisperEngine::~WhisperEngine() { whisper_free(ctx_); }
@@ -125,8 +135,10 @@ std::expected<std::vector<AsrSegment>, AsrError> WhisperEngine::Run(std::span<co
   if (pcm.empty()) {
     return out;
   }
-  if (whisper_full(ctx_, p, pcm.data(), static_cast<int>(pcm.size())) != 0) {
-    return std::unexpected(AsrError::kFailed);
+  // whisper_full fails only when it can't allocate, which a test can't
+  // arrange.
+  if (whisper_full(ctx_, p, pcm.data(), static_cast<int>(pcm.size())) != 0) {  // GCOVR_EXCL_BR_LINE
+    return std::unexpected(AsrError::kFailed);                                 // GCOVR_EXCL_LINE
   }
   const int n = whisper_full_n_segments(ctx_);
   for (int i = 0; i < n; ++i) {
@@ -139,12 +151,15 @@ std::expected<std::vector<AsrSegment>, AsrError> WhisperEngine::Run(std::span<co
     // whisper puts a leading space on each segment.
     text.erase(0, text.find_first_not_of(' '));
     // t0/t1 are in 10 ms units.
+    // GCOVR_EXCL_BR_START: cleanup; and whisper gives no segment without
+    // tokens, so avg_logprob's 0 is only a guard.
     out.push_back(AsrSegment{
         .start_ms = whisper_full_get_segment_t0(ctx_, i) * 10,
         .end_ms = whisper_full_get_segment_t1(ctx_, i) * 10,
         .text = std::move(text),
         .avg_logprob = tokens > 0 ? logp / tokens : 0,
         .no_speech_prob = static_cast<double>(whisper_full_get_segment_no_speech_prob(ctx_, i))});
+    // GCOVR_EXCL_BR_STOP
   }
   return out;
 }

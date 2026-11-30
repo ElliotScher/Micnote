@@ -13,6 +13,54 @@ import 'package:micnote_core/micnote_core.dart';
 
 import '../../state/providers.dart';
 
+/// Why playback can't work on this computer; null when it can.
+String? playbackProblem;
+
+/// Sets up media_kit, once, before the app starts. Never throws: without
+/// libmpv the app still runs, and the player bar says why it can't play.
+/// [init] stands in for media_kit's own set-up in tests.
+void initPlayback({void Function(String? libmpv)? init}) {
+  try {
+    (init ?? _initMediaKit)(
+      nixLibmpv(
+        isLinux: Platform.isLinux,
+        env: Platform.environment,
+        exists: (path) => File(path).existsSync(),
+      ),
+    );
+  } on Object catch (e) {
+    playbackProblem =
+        'playing needs libmpv (on Debian or Ubuntu: apt install libmpv2), '
+        'and it wasn\'t found ($e)';
+  }
+}
+
+void _initMediaKit(String? libmpv) =>
+    mk.MediaKit.ensureInitialized(libmpv: libmpv);
+
+/// On NixOS, libmpv installed for the user or the system is in a profile's
+/// lib folder, which the dynamic loader doesn't search by name. Null when
+/// none is there (other Linux distributions find it by name), when
+/// LIBMPV_LIBRARY_PATH says where it is, or off Linux.
+@visibleForTesting
+String? nixLibmpv({
+  required bool isLinux,
+  required Map<String, String> env,
+  required bool Function(String path) exists,
+}) {
+  if (!isLinux || env['LIBMPV_LIBRARY_PATH'] != null) return null;
+  final candidates = [
+    if (env['USER'] case final user?) '/etc/profiles/per-user/$user/lib',
+    if (env['HOME'] case final home?) '$home/.nix-profile/lib',
+    '/run/current-system/sw/lib',
+  ];
+  for (final dir in candidates) {
+    final lib = '$dir/libmpv.so';
+    if (exists(lib)) return lib;
+  }
+  return null;
+}
+
 /// What the bar needs from a player; a fake in tests.
 abstract interface class AudioOut {
   Future<void> open(String path);
@@ -92,7 +140,21 @@ class _PlayerBarState extends ConsumerState<PlayerBar> {
   }
 
   Future<void> _start() async {
+    if (playbackProblem case final why?) {
+      setState(() {
+        _error = why;
+        _state = _State.failed;
+      });
+      return;
+    }
     setState(() => _state = _State.loading);
+    // A previous attempt's player, if it failed part way.
+    for (final s in _subs) {
+      unawaited(s.cancel());
+    }
+    _subs.clear();
+    unawaited(_out?.dispose());
+    _out = null;
     try {
       final core = await ref.read(coreProvider.future);
       final got = await core.call('recordings.audio@1', {
@@ -118,13 +180,20 @@ class _PlayerBarState extends ConsumerState<PlayerBar> {
       await out.play();
       if (mounted) setState(() => _state = _State.ready);
     } on CoreException catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.message;
-          _state = _State.failed;
-        });
-      }
+      _fail(e.message);
+    } on Object catch (e) {
+      // The player itself: a file it can't open, an audio device it can't
+      // use. Shown, rather than a bar that spins for ever.
+      _fail('$e');
     }
+  }
+
+  void _fail(String why) {
+    if (!mounted) return;
+    setState(() {
+      _error = why;
+      _state = _State.failed;
+    });
   }
 
   static String _clock(Duration d) {

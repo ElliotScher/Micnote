@@ -101,7 +101,9 @@ final actionsProvider = FutureProvider.family<List<Map<String, Object?>>, int>((
   final core = await ref.watch(coreProvider.future);
   ref.listen(coreEventsProvider, (_, next) {
     final type = next.value?['type'];
-    if (type == 'items.ready' || type == 'action.drafted') {
+    if (type == 'items.ready' ||
+        type == 'action.drafted' ||
+        type == 'action.changed') {
       ref.invalidateSelf();
     }
   });

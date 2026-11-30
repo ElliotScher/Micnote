@@ -55,10 +55,11 @@ constexpr std::array<std::string_view, 5> kBackendNames = {"auto", "cpu", "metal
 std::string Joined(const std::vector<std::string> &names) {
   std::string out;
   for (const std::string &n : names) {
-    out += (out.empty() ? "" : ", ") + n;
+    // A second name is a GPU's, which the coverage job hasn't.
+    out += (out.empty() ? "" : ", ") + n;  // GCOVR_EXCL_BR_LINE
   }
   return out;
-}
+}  // GCOVR_EXCL_LINE: gcc's exception cleanup of `out`
 
 // The registry's default speech model for this machine in dir, with its
 // VAD model if that's downloaded too; nullopt if the speech model isn't.
@@ -70,7 +71,9 @@ std::optional<ModelFiles> RegistryDefaults(const models::Registry &reg, const fs
   if (asr == nullptr || models::Check(*asr, dir) != models::FileState::kPresent) {
     return std::nullopt;
   }
-  ModelFiles files{.model = (dir / asr->file).string(), .vad = {}, .backend = "auto"};
+  ModelFiles files{.model = (dir / asr->file).string(),
+                   .vad = {},
+                   .backend = "auto"};  // GCOVR_EXCL_BR_LINE: cleanup
   const models::Model *v = reg.Default(models::Kind::kVad, device);
   if (v != nullptr && models::Check(*v, dir) == models::FileState::kPresent) {
     files.vad = (dir / v->file).string();
@@ -80,16 +83,22 @@ std::optional<ModelFiles> RegistryDefaults(const models::Registry &reg, const fs
 
 // --model (with --vad if given), or else the registry's defaults.
 std::expected<ModelFiles, int> ResolveModels(const Opts &opts, const Env &env) {
-  const std::string vad = opts.contains("--vad") ? opts.at("--vad") : "";
-  const std::string backend = opts.contains("--backend") ? opts.at("--backend") : "auto";
+  const std::string vad =
+      opts.contains("--vad") ? opts.at("--vad") : "";  // GCOVR_EXCL_BR_LINE: cleanup
+  const std::string backend =
+      opts.contains("--backend") ? opts.at("--backend") : "auto";  // GCOVR_EXCL_BR_LINE: cleanup
   if (std::ranges::find(kBackendNames, backend) == kBackendNames.end()) {
     *env.err << "micnote-cli: --backend is auto, cpu, metal, vulkan or cuda\n";
     return std::unexpected(2);
   }
   if (opts.contains("--model")) {
+    // GCOVR_EXCL_BR_START: cleanup
     return ModelFiles{.model = opts.at("--model"), .vad = vad, .backend = backend};
+    // GCOVR_EXCL_BR_STOP
   }
+  // GCOVR_EXCL_BR_START: cleanup (both choices are taken)
   const fs::path dir = opts.contains("--models") ? fs::path(opts.at("--models")) : env.models_dir;
+  // GCOVR_EXCL_BR_STOP
   const auto reg = CliRegistry(env);
   if (!reg) {
     return std::unexpected(reg.error());
@@ -117,9 +126,11 @@ std::expected<std::unique_ptr<asr::WhisperEngine>, int> LoadEngine(const ModelFi
     return std::unexpected(1);
   }
   if (!engine) {
-    *env.err << std::format(
-        "micnote-cli: {} isn't a whisper model{}\n", files.model,
-        files.vad.empty() ? "" : std::format(", or {} isn't a VAD model", files.vad));
+    // GCOVR_EXCL_BR_START: both choices are taken; the rest is cleanup.
+    const std::string vad =
+        files.vad.empty() ? "" : std::format(", or {} isn't a VAD model", files.vad);
+    // GCOVR_EXCL_BR_STOP
+    *env.err << std::format("micnote-cli: {} isn't a whisper model{}\n", files.model, vad);
     return std::unexpected(1);
   }
   return std::move(*engine);
@@ -170,10 +181,13 @@ int TranscribeFile(const Opts &opts, const Env &env) {
     return 1;
   }
   const auto pcm = audio::DecodeOpus(rec->packets);
+  // GCOVR_EXCL_START: only the puck seals a .mnr, always around its own
+  // encoder's Opus; the decoder's refusals are tested in audio_test.cpp.
   if (!pcm) {
     *env.err << "micnote-cli: the recording's audio doesn't decode\n";
     return 1;
   }
+  // GCOVR_EXCL_STOP
   const auto files = ResolveModels(opts, env);
   if (!files) {
     return files.error();
@@ -192,10 +206,13 @@ int TranscribeFile(const Opts &opts, const Env &env) {
     return true;
   });
   *env.err << "\n";
+  // GCOVR_EXCL_START: whisper fails only when it can't allocate (see
+  // WhisperEngine::Run).
   if (!segments) {
     *env.err << "micnote-cli: transcription failed\n";
     return 1;
   }
+  // GCOVR_EXCL_STOP
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   const double audio_secs = static_cast<double>(pcm->size()) / audio::kAsrRate;
 
@@ -207,8 +224,10 @@ int TranscribeFile(const Opts &opts, const Env &env) {
   }
   *env.out << std::format("{} segments, {:.1f} s of audio in {:.1f} s (RTF {:.2f}, {} on {}{})\n",
                           segments->size(), audio_secs, secs,
-                          audio_secs > 0 ? secs / audio_secs : 0.0, (*engine)->Model(),
-                          (*engine)->Backend(), (*engine)->Vad() ? ", VAD" : "");
+                          // No audio needs an empty .mnr, which only the puck can seal.
+                          audio_secs > 0 ? secs / audio_secs : 0.0,  // GCOVR_EXCL_BR_LINE
+                          (*engine)->Model(), (*engine)->Backend(),
+                          (*engine)->Vad() ? ", VAD" : "");
   return 0;
 }
 
@@ -240,16 +259,24 @@ int TranscribeStored(const Opts &opts, const Env &env) {
   options.engine = [engine] { return MadeEngine(engine); };
   options.asr = *speech;
   EventInbox inbox;
+  // GCOVR_EXCL_BR_START: cleanup (both choices are taken)
   const fs::path data = opts.contains("--data") ? fs::path(opts.at("--data")) : fs::path();
+  // GCOVR_EXCL_BR_STOP
   auto ctx = OpenStore(env, data, std::move(options), &EventInbox::Callback, &inbox);
   if (!ctx) {
     return ctx.error();
   }
-  if (!RunJob(**ctx, inbox, "transcribe.run@1", nlohmann::json{{"recording", id}}, "transcription",
-              env)) {
+  // GCOVR_EXCL_BR_START: cleanup (the job's failing is tested)
+  const bool ran = RunJob(**ctx, inbox, "transcribe.run@1", nlohmann::json{{"recording", id}},
+                          "transcription", env);
+  // GCOVR_EXCL_BR_STOP
+  if (!ran) {
     return 1;
   }
-  return PrintTranscript(**ctx, id, env) ? 0 : 1;
+  // PrintTranscript's failure is tested through `db transcripts`
+  // (CliStore.Failures); here it follows a job that has just stored the
+  // transcript, so only a store fault between the two could reach it.
+  return PrintTranscript(**ctx, id, env) ? 0 : 1;  // GCOVR_EXCL_BR_LINE
 }
 
 }  // namespace
@@ -279,7 +306,7 @@ std::optional<jobs::EngineFactory> RegistryEngine(const Env &env, const fs::path
   files->backend = std::string(backend);
   // Loaded on the first job and kept: a model takes seconds to load.
   auto cache = std::make_shared<std::pair<std::mutex, std::shared_ptr<asr::AsrEngine>>>();
-  return [cache, f = *files] {
+  return [cache, f = *files] {  // GCOVR_EXCL_BR_LINE: cleanup
     const std::scoped_lock lock(cache->first);
     if (!cache->second) {
       auto engine = asr::WhisperEngine::Load(f.model, f.vad, f.backend);

@@ -36,7 +36,10 @@ std::size_t OnHeader(char *data, std::size_t size, std::size_t n, void *user) {
     std::ranges::transform(name, name.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     std::string_view value = line.substr(colon + 1);
+    // GCOVR_EXCL_BR_START: the line still ends in its CRLF here, so the
+    // value isn't empty yet.
     while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+      // GCOVR_EXCL_BR_STOP
       value.remove_prefix(1);
     }
     while (!value.empty() &&
@@ -95,14 +98,17 @@ CurlClient::CurlClient() {
 std::expected<Response, Error> CurlClient::Post(const Request &request,
                                                 const std::function<bool()> &keep_going) {
   const std::unique_ptr<CURL, EasyDeleter> curl(curl_easy_init());
+  // GCOVR_EXCL_START: libcurl fails these only when it can't allocate,
+  // which a test can't arrange (and the next two likewise).
   if (!curl) {
     return std::unexpected(Error::kOther);
   }
+  // GCOVR_EXCL_STOP
   curl_slist *list = nullptr;
   const auto add = [&](const std::string &line) {
     curl_slist *more = curl_slist_append(list, line.c_str());
-    if (more == nullptr) {
-      return false;
+    if (more == nullptr) {  // GCOVR_EXCL_BR_LINE: out of memory (see above)
+      return false;         // GCOVR_EXCL_LINE
     }
     list = more;
     return true;
@@ -112,12 +118,13 @@ std::expected<Response, Error> CurlClient::Post(const Request &request,
     std::string line = name;
     line += ": ";
     line += value;
-    added = added && add(line);
+    added = added && add(line);  // GCOVR_EXCL_BR_LINE: cleanup
   }
-  added = added && add("Expect:");  // no "100 Continue" round trip before a large body
+  // No "100 Continue" round trip before a large body.
+  added = added && add("Expect:");  // GCOVR_EXCL_BR_LINE: cleanup
   const std::unique_ptr<curl_slist, ListDeleter> headers(list);
-  if (!added) {
-    return std::unexpected(Error::kOther);
+  if (!added) {                             // GCOVR_EXCL_BR_LINE: out of memory
+    return std::unexpected(Error::kOther);  // GCOVR_EXCL_LINE
   }
 
   Transfer t;
@@ -154,7 +161,9 @@ std::expected<Response, Error> CurlClient::Post(const Request &request,
   }
   long status = 0;
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+  // GCOVR_EXCL_BR_START: cleanup
   return Response{.status = status, .headers = std::move(t.headers), .body = std::move(t.body)};
+  // GCOVR_EXCL_BR_STOP
 }
 
 }  // namespace micnote::http

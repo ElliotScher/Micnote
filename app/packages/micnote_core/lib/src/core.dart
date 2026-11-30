@@ -106,12 +106,14 @@ class MicnoteCore implements CoreClient {
   bool _closed = false;
 
   /// Opens the store in `dataDir` (models in `modelsDir`, or dataDir/models).
+  /// [abiVersion] stands in for the library's own in tests.
   static Future<MicnoteCore> open({
     required String dataDir,
     String? modelsDir,
     required SecretStore secrets,
+    int Function()? abiVersion,
   }) async {
-    final abi = b.mn_abi_version();
+    final abi = (abiVersion ?? b.mn_abi_version)();
     if (abi != coreAbiVersion) {
       throw StateError(
         'libmicnote speaks ABI $abi; this wrapper, $coreAbiVersion',
@@ -253,6 +255,10 @@ class MicnoteCore implements CoreClient {
     if (_closed) throw StateError('MicnoteCore is closed');
   }
 
+  /// Delivers [event] as if the core had sent it. For tests: the core only
+  /// changes a secret while pairing with a puck.
+  void debugDeliver(Map<String, Object?> event) => _onEvent(event);
+
   void _onEvent(Map<String, Object?> event) {
     if (_events.isClosed) return;
     if (event['type'] == 'secrets.changed') {
@@ -286,7 +292,8 @@ class MicnoteCore implements CoreClient {
     CoreStatus.crypto => 'crypto',
     CoreStatus.io => 'io',
     CoreStatus.invalid => 'invalid',
-    _ => 'internal',
+    // Only when the C++ throws, which can't happen (core/src/api/abi.cpp).
+    _ => 'internal', // coverage:ignore-line
   };
 }
 

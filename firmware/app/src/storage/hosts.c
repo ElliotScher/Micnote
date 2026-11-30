@@ -31,8 +31,10 @@ static int load_one(const char *key, size_t len, settings_read_cb read_cb, void 
         return 0; /* not a slot record: ignore it */
     }
     slot = key[0] - '0';
-    if (read_cb(cb_arg, &r, sizeof(r)) != sizeof(r)) {
-        return 0;
+    /* The length matched, so this fails only if the flash does mid-read,
+     * which settings gives no way to make happen in a test. */
+    if (read_cb(cb_arg, &r, sizeof(r)) != sizeof(r)) { /* GCOVR_EXCL_BR_LINE */
+        return 0;                                      /* GCOVR_EXCL_LINE */
     }
     table[slot].used = true;
     memcpy(table[slot].host_id, r.host_id, 8);

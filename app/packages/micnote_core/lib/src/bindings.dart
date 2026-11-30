@@ -17,6 +17,12 @@ external int mn_abi_version();
 /// "recordings.audio@1" {"recording": ID} -> {path, duration_ms}, the audio
 /// decrypted to a temporary .opus in data_dir/playback, for playing: one at a
 /// time, and the folder is emptied when the context opens and closes.
+/// "actions.move@1" {"action": ID, "move": ..., "rev": N, "draft"?, "result"?,
+/// "error"?}: one step of an action's life (edit, confirm, cancel, start,
+/// wait, send, recall, succeed, fail, fail_retryable, retry, reopen, undo,
+/// discard; core/src/actions/lifecycle.hpp). rev is the revision the host is
+/// showing, and a stale one is refused; confirm checks the draft in full.
+/// Emits action.changed.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<mn_context>,

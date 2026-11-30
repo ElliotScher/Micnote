@@ -30,12 +30,14 @@ std::string GpuName() {
   for (std::size_t i = 0; i < ggml_backend_dev_count(); ++i) {
     ggml_backend_dev_t dev = ggml_backend_dev_get(i);
     const auto type = ggml_backend_dev_type(dev);
+    // GCOVR_EXCL_START: needs a GPU, which the coverage job hasn't.
     if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
       std::string name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev));
       std::ranges::transform(name, name.begin(),
                              [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
       return name;
     }
+    // GCOVR_EXCL_STOP
   }
   return {};
 }
@@ -55,10 +57,10 @@ std::expected<std::unique_ptr<LlamaLlm>, LlmError> LlamaLlm::Load(
   }
   const std::string gpu = backend == "cpu" ? std::string() : GpuName();
   llama_model_params mp = llama_model_default_params();
-  mp.n_gpu_layers = gpu.empty() ? 0 : 999;
+  mp.n_gpu_layers = gpu.empty() ? 0 : 999;  // GCOVR_EXCL_BR_LINE: a GPU's (see GpuName)
   // An empty device list keeps every part of the work off the GPU.
   std::array<ggml_backend_dev_t, 1> none{nullptr};
-  if (gpu.empty()) {
+  if (gpu.empty()) {  // GCOVR_EXCL_BR_LINE: a GPU's (see GpuName)
     mp.devices = none.data();
   }
   llama_model *m = llama_model_load_from_file(model.string().c_str(), mp);
@@ -71,12 +73,15 @@ std::expected<std::unique_ptr<LlamaLlm>, LlmError> LlamaLlm::Load(
   cp.n_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 8U));
   cp.n_threads_batch = cp.n_threads;
   llama_context *ctx = llama_init_from_model(m, cp);
+  // GCOVR_EXCL_START: llama.cpp makes a context for any model it loaded,
+  // unless allocating it fails, which a test can't arrange.
   if (ctx == nullptr) {
     llama_model_free(m);
     return std::unexpected(LlmError::kModel);
   }
-  return std::unique_ptr<LlamaLlm>(
-      new LlamaLlm(m, ctx, model.stem().string(), gpu.empty() ? "cpu" : gpu));
+  // GCOVR_EXCL_STOP
+  return std::unique_ptr<LlamaLlm>(new LlamaLlm(
+      m, ctx, model.stem().string(), gpu.empty() ? "cpu" : gpu));  // GCOVR_EXCL_BR_LINE: cleanup
 }
 
 LlamaLlm::~LlamaLlm() {
@@ -92,6 +97,9 @@ std::expected<std::vector<int>, LlmError> LlamaLlm::Prompt(const LlmRequest &req
   constexpr const char *kSystem = "MICNOTE-SYSTEM-7c1f";
   constexpr const char *kUser = "MICNOTE-USER-93ab";
   const char *tmpl = llama_model_chat_template(model_, nullptr);
+  // GCOVR_EXCL_START: every instruct model has a chat template llama.cpp can
+  // apply; these refuse a base model or a broken one, which the tests don't
+  // ship (gigabytes each).
   if (tmpl == nullptr) {
     return std::unexpected(LlmError::kModel);
   }
@@ -110,6 +118,7 @@ std::expected<std::vector<int>, LlmError> LlamaLlm::Prompt(const LlmRequest &req
   if (system_at == std::string::npos || user_at == std::string::npos || user_at < system_at) {
     return std::unexpected(LlmError::kModel);
   }
+  // GCOVR_EXCL_STOP
   const std::size_t after_system = system_at + std::string_view(kSystem).size();
   const std::size_t after_user = user_at + std::string_view(kUser).size();
 
@@ -123,11 +132,14 @@ std::expected<std::vector<int>, LlmError> LlamaLlm::Prompt(const LlmRequest &req
     return count >= 0;
   };
   const std::string_view l = layout;
+  // GCOVR_EXCL_START: tokenizing fails only for a buffer too small, and
+  // each is sized for the worst case.
   if (!add(l.substr(0, system_at), true) || !add(request.system, false) ||
       !add(l.substr(after_system, user_at - after_system), true) || !add(request.user, false) ||
       !add(l.substr(after_user), true)) {
     return std::unexpected(LlmError::kFailed);
   }
+  // GCOVR_EXCL_STOP
   return out;
 }
 
@@ -135,11 +147,11 @@ std::expected<std::string, LlmError> LlamaLlm::Complete(const LlmRequest &reques
                                                         const std::function<bool()> &keep_going) {
   const llama_vocab *vocab = llama_model_get_vocab(model_);
   auto prompt = Prompt(request);
-  if (!prompt) {
-    return std::unexpected(prompt.error());
+  if (!prompt) {                             // GCOVR_EXCL_BR_LINE: see Prompt
+    return std::unexpected(prompt.error());  // GCOVR_EXCL_LINE
   }
   std::vector<llama_token> &tokens = *prompt;
-  if (tokens.empty() ||
+  if (tokens.empty() ||  // GCOVR_EXCL_BR_LINE: the template's own tokens are always there
       std::cmp_greater_equal(tokens.size() + static_cast<std::size_t>(request.max_tokens),
                              llama_n_ctx(ctx_))) {
     return std::unexpected(LlmError::kTooLong);
@@ -168,8 +180,11 @@ std::expected<std::string, LlmError> LlamaLlm::Complete(const LlmRequest &reques
       return std::unexpected(LlmError::kCancelled);
     }
     const std::size_t count = std::min(kBatch, tokens.size() - at);
-    if (llama_decode(ctx_, llama_batch_get_one(&tokens[at], static_cast<int>(count))) != 0) {
-      return std::unexpected(LlmError::kFailed);
+    // Decoding fails only when llama.cpp can't allocate: not in a test.
+    const int decoded =
+        llama_decode(ctx_, llama_batch_get_one(&tokens[at], static_cast<int>(count)));
+    if (decoded != 0) {                           // GCOVR_EXCL_BR_LINE
+      return std::unexpected(LlmError::kFailed);  // GCOVR_EXCL_LINE
     }
   }
   std::string out;
@@ -181,15 +196,16 @@ std::expected<std::string, LlmError> LlamaLlm::Complete(const LlmRequest &reques
     std::array<char, 256> piece{};
     const int len =
         llama_token_to_piece(vocab, token, piece.data(), static_cast<int>(piece.size()), 0, false);
-    if (len < 0) {
-      return std::unexpected(LlmError::kFailed);
+    // No token's text is longer than the buffer: never in a test.
+    if (len < 0) {                                // GCOVR_EXCL_BR_LINE
+      return std::unexpected(LlmError::kFailed);  // GCOVR_EXCL_LINE
     }
     out.append(piece.data(), static_cast<std::size_t>(len));
     if (keep_going && !keep_going()) {
       return std::unexpected(LlmError::kCancelled);
     }
-    if (llama_decode(ctx_, llama_batch_get_one(&token, 1)) != 0) {
-      return std::unexpected(LlmError::kFailed);
+    if (llama_decode(ctx_, llama_batch_get_one(&token, 1)) != 0) {  // GCOVR_EXCL_BR_LINE
+      return std::unexpected(LlmError::kFailed);                    // GCOVR_EXCL_LINE
     }
   }
   return std::unexpected(LlmError::kTruncated);

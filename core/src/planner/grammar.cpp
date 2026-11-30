@@ -139,8 +139,30 @@ std::string GbnfLiteral(std::string_view text) {
 
 std::string ToGrammar(const json &schema) { return Writer().Run(schema); }
 
+json WithoutUserOnly(json params) {
+  if (params.is_object()) {
+    for (const std::string_view f : kUserOnlyFields) {
+      params.erase(std::string(f));
+    }
+  }
+  return params;
+}
+
+void KeepUserOnly(json &draft, const json &previous) {
+  const auto params = previous.is_object() ? previous.find("params") : previous.end();
+  if (params == previous.end() || !params->is_object() || !draft.is_object()) {
+    return;
+  }
+  for (const std::string_view f : kUserOnlyFields) {
+    if (const auto v = params->find(std::string(f)); v != params->end()) {
+      draft["params"][std::string(f)] = *v;
+    }
+  }
+}
+
 json DraftSchema(const json &params_schema) {
   json params = params_schema;
+  params["properties"] = WithoutUserOnly(params["properties"]);
   for (const auto &[name, sub] : params["properties"].items()) {
     const bool text =
         sub.at("type") == "string" && !sub.contains("enum") && !sub.contains("format");

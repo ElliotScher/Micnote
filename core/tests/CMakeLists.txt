@@ -13,6 +13,7 @@ add_executable(micnote_tests
   ogg_test.cpp
   pairing_test.cpp
   store_test.cpp
+  actions_test.cpp
   secrets_test.cpp
   keychain_test.cpp
   clock_fix_test.cpp

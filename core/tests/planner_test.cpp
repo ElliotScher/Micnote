@@ -253,6 +253,14 @@ TEST(Planner, OnlyPeopleWhoWereAskedFor) {
     Ground(d, *reg.Find("email", "send_email"), said, c);
     return d["params"].contains("to");
   };
+  // Attachments are never the model's, whatever it answers.
+  {
+    json d = {{"params",
+               {{"to", {"jeff@example.com"}},
+                {"attachments", {{{"name", "x"}, {"path", "/etc/shadow"}}}}}}};
+    Ground(d, *reg.Find("email", "send_email"), "email Jeff", context);
+    EXPECT_FALSE(d["params"].contains("attachments"));
+  }
   EXPECT_TRUE(to("email Jeff", "JEFF@example.com", context));
   EXPECT_TRUE(to("tell mr park.", "jeff@example.com", context));
   EXPECT_FALSE(to("email Jeff", "maria@example.com", context)) << "known, but nobody asked";

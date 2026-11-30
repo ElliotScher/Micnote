@@ -1,0 +1,7 @@
+/* led0 as an open-drain pin, which native_sim's emulated GPIO can't do:
+ * configuring it fails, as on a puck whose LED pin can't be set up. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+&led0 {
+	gpios = <&gpio0 0 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+};

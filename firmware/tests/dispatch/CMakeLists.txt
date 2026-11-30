@@ -21,3 +21,7 @@ target_sources(app PRIVATE
   ${MICNOTE_APP_SRC}/storage/hosts.c
   ${MICNOTE_PROTO_GEN}/micnote.pb.c
 )
+
+# Failing PSA, file and settings calls on purpose (../common/faults.h).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../common/faults.cmake)
+micnote_faults(psa fs settings)

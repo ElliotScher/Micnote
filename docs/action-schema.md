@@ -88,6 +88,7 @@ Compose and send an email from one of the user's connected accounts. **Risk:** h
 | `bcc` | list of email addresses |  | Blind-copied recipients. |
 | `subject` | text | yes | One line. |
 | `body_markdown` | text | yes | Markdown. |
+| `attachments` | list of `{name, path, size, sha256}` |  | **User-only:** files attached in the editor. The planner never fills it, never sees it, and a new draft keeps the user's (`kUserOnlyFields` in `core/src/planner/grammar.hpp`). A file whose SHA-256 no longer matches when it's sent is refused. |
 
 **Also checked:** `to` not empty; at most 100 recipients over `to`, `cc` and `bcc`; `subject` one line, up to 998 characters; body up to 100,000.
 

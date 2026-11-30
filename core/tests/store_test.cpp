@@ -665,6 +665,156 @@ Transcript SmallTranscript(std::int64_t recording, std::size_t segments) {
   return t;
 }
 
+using micnote::actions::Move;
+
+std::expected<st::MoveOutcome, st::MoveRefusal> Moved(Db &db, std::int64_t action, Move move,
+                                                      std::int64_t rev, std::string payload = {},
+                                                      std::string result = {},
+                                                      std::string error = {}) {
+  return st::MoveAction(db,
+                        st::MoveRequest{.action = action,
+                                        .move = move,
+                                        .rev = rev,
+                                        .payload_json = std::move(payload),
+                                        .result_json = std::move(result),
+                                        .error = std::move(error)},
+                        100)
+      .value();
+}
+
+TEST_F(StoreTest, AnActionsLife) {
+  Db db = Open();
+  const auto rec = st::InsertRecording(db, Recording(AddDevice(db), 1)).value();
+  ASSERT_TRUE(st::SavePlan(db, rec, APlan(), 7).value());
+  const auto first = st::ListActions(db, rec).value().at(0);
+  const std::int64_t id = first.id;
+  EXPECT_EQ(first.state, "draft");
+  EXPECT_FALSE(first.confirmed_revision);
+  EXPECT_EQ(first.idempotency_key.size(), 32U);
+  const auto state = [&] { return Present(st::GetAction(db, id).value()); };
+
+  // Refusals: no such action, a move its state doesn't allow, a stale view.
+  EXPECT_EQ(Moved(db, 999, Move::kEdit, 1).error(), st::MoveRefusal::kNoAction);
+  EXPECT_EQ(Moved(db, id, Move::kStart, 1).error(), st::MoveRefusal::kNotAllowed);
+  EXPECT_EQ(Moved(db, id, Move::kEdit, 2, "{}").error(), st::MoveRefusal::kStaleRevision);
+
+  // The user's edit: a new revision, and a new plan no longer replaces it.
+  auto o = Moved(db, id, Move::kEdit, 1, R"({"mine":1})").value();
+  EXPECT_EQ(o.from, micnote::actions::State::kDraft);
+  EXPECT_EQ(o.revision, 2);
+  EXPECT_EQ(state().state, "editing");
+  EXPECT_EQ(state().author, "user");
+  EXPECT_EQ(st::CurrentDraft(db, first.item).value(), R"({"mine":1})");
+  EXPECT_FALSE(st::CurrentDraft(db, 999).value());
+  EXPECT_EQ(state().payload_json, R"({"mine":1})");
+  EXPECT_FALSE(st::SavePlan(db, rec, APlan(), 8).value());
+  // A redraft the user asked for still may.
+  ASSERT_TRUE(st::AddDraftRevision(db, first.item, "email", "send_email", "planner_cloud",
+                                   R"({"cloud":1})", 9)
+                  .value());
+  EXPECT_EQ(state().revision, 3);
+
+  // Confirming fixes the revision; nothing is edited after it.
+  ASSERT_TRUE(Moved(db, id, Move::kConfirm, 3));
+  EXPECT_EQ(state().confirmed_revision, 3);
+  EXPECT_EQ(Moved(db, id, Move::kEdit, 3, "{}").error(), st::MoveRefusal::kNotAllowed);
+  EXPECT_FALSE(st::AddDraftRevision(db, first.item, "email", "send_email", "planner_cloud", "{}", 9)
+                   .value());
+  ASSERT_TRUE(Moved(db, id, Move::kCancel, 3));
+  EXPECT_FALSE(state().confirmed_revision) << "back to editing: confirm again";
+  ASSERT_TRUE(Moved(db, id, Move::kConfirm, 3));
+
+  // The send window, recalled once, then sent.
+  ASSERT_TRUE(Moved(db, id, Move::kWait, 3));
+  EXPECT_EQ(state().state, "pending");
+  ASSERT_TRUE(Moved(db, id, Move::kRecall, 3));
+  EXPECT_EQ(state().state, "confirming");
+  EXPECT_EQ(state().confirmed_revision, 3);
+  ASSERT_TRUE(Moved(db, id, Move::kWait, 3));
+  o = Moved(db, id, Move::kSend, 3).value();
+  EXPECT_GT(o.execution, 0);
+  const std::int64_t run1 = o.execution;
+
+  // It times out; the retry works; then it's undone.
+  ASSERT_TRUE(Moved(db, id, Move::kFailRetryable, 3, {}, {}, "timed out"));
+  EXPECT_EQ(Moved(db, id, Move::kEdit, 3, "{}").error(), st::MoveRefusal::kNotAllowed);
+  o = Moved(db, id, Move::kRetry, 3).value();
+  EXPECT_GT(o.execution, run1);
+  ASSERT_TRUE(Moved(db, id, Move::kSucceed, 3, {}, R"({"message_id":"m1"})"));
+  ASSERT_TRUE(Moved(db, id, Move::kUndo, 3));
+  EXPECT_EQ(state().state, "undone");
+  EXPECT_EQ(Moved(db, id, Move::kDiscard, 3).error(), st::MoveRefusal::kNotAllowed);
+  {
+    auto q = db.Prepare(
+                   "SELECT rev, outcome, error, result_json, finished_at FROM executions "
+                   "WHERE action_id = ? ORDER BY id")
+                 .value();
+    q.Bind(1, id);
+    ASSERT_TRUE(q.Step().value());
+    EXPECT_EQ(q.Int(0), 3);
+    EXPECT_EQ(q.Text(1), "failed_retryable");
+    EXPECT_EQ(q.Text(2), "timed out");
+    EXPECT_EQ(q.Text(3), "{}");
+    ASSERT_TRUE(q.Step().value());
+    EXPECT_EQ(q.Text(1), "undone");
+    EXPECT_TRUE(q.IsNull(2));
+    EXPECT_EQ(q.Text(3), R"({"message_id":"m1"})");
+    EXPECT_EQ(q.Int(4), 100);
+  }
+  // The log: who did what, and no draft in it.
+  const auto audit = st::ListAudit(db).value();
+  EXPECT_EQ(audit.front().event, "action.undo");
+  EXPECT_EQ(audit.front().actor, "connector.email");
+  bool user_edit = false;
+  for (const auto &e : audit) {
+    EXPECT_FALSE(e.detail_json.contains("mine")) << e.detail_json;
+    user_edit = user_edit || (e.event == "action.edit" && e.actor == "user");
+  }
+  EXPECT_TRUE(user_edit);
+
+  // A failure that isn't retryable goes back to editing.
+  const auto added = st::AddDraftRevision(db, st::ListItems(db, rec).value().at(2).id, "github",
+                                          "create_issue", "planner_cloud", "{}", 9)
+                         .value();
+  ASSERT_TRUE(added.has_value());
+  const std::int64_t other = added.value_or(0);
+  ASSERT_TRUE(Moved(db, other, Move::kConfirm, 1));
+  ASSERT_TRUE(Moved(db, other, Move::kStart, 1));
+  ASSERT_TRUE(Moved(db, other, Move::kFail, 1));
+  ASSERT_TRUE(Moved(db, other, Move::kReopen, 1));
+  EXPECT_FALSE(Present(st::GetAction(db, other).value()).confirmed_revision);
+  ASSERT_TRUE(Moved(db, other, Move::kDiscard, 1));
+  // A state this version doesn't know allows nothing.
+  ASSERT_TRUE(
+      db.Exec("UPDATE actions SET state = 'confirmed' WHERE id = " + std::to_string(other)));
+  EXPECT_EQ(Moved(db, other, Move::kDiscard, 1).error(), st::MoveRefusal::kNotAllowed);
+}
+
+TEST_F(StoreTest, ActionsLeftMidWayAreRecovered) {
+  Db db = Open();
+  const auto dev = AddDevice(db);
+  std::vector<std::int64_t> ids;
+  for (std::int64_t r = 1; r <= 3; ++r) {
+    const auto rec = st::InsertRecording(db, Recording(dev, r)).value();
+    ASSERT_TRUE(st::SavePlan(db, rec, APlan(), 7).value());
+    ids.push_back(st::ListActions(db, rec).value().at(0).id);
+    ASSERT_TRUE(Moved(db, ids.back(), Move::kConfirm, 1));
+  }
+  ASSERT_TRUE(Moved(db, ids[0], Move::kWait, 1));   // in its send window
+  ASSERT_TRUE(Moved(db, ids[1], Move::kStart, 1));  // running
+  EXPECT_EQ(st::RecoverActions(db, 200).value(), 2);
+  EXPECT_EQ(Present(st::GetAction(db, ids[0]).value()).state, "confirming");
+  EXPECT_EQ(Present(st::GetAction(db, ids[1]).value()).state, "failed_retryable");
+  EXPECT_EQ(Present(st::GetAction(db, ids[2]).value()).state, "confirming");
+  auto q = db.Prepare("SELECT outcome, error, finished_at FROM executions").value();
+  ASSERT_TRUE(q.Step().value());
+  EXPECT_EQ(q.Text(0), "failed_retryable");
+  EXPECT_EQ(q.Text(1), "the app closed while it ran");
+  EXPECT_EQ(q.Int(2), 200);
+  EXPECT_EQ(st::ListAudit(db).value().front().event, "action.recovered");
+  EXPECT_EQ(st::RecoverActions(db, 300).value(), 0);
+}
+
 class StoreFaults : public StoreTest {
  protected:
   std::function<Db()> fresh() {
@@ -819,6 +969,61 @@ TEST_F(StoreFaults, EveryRepositoryCallPropagatesErrors) {
                                               "planner_cloud", "{}", 2)
                              .value_or(std::nullopt)
                              .has_value();
+       }},
+      {"MoveAction",
+       [](Db &db) {
+         if (!st::InsertRecording(db, Recording(1, 5)) || !st::SavePlan(db, 1, APlan(), 1)) {
+           return false;
+         }
+         const auto run = [&](Move m, std::int64_t rev, std::string error = {}) {
+           const auto r = st::MoveAction(db,
+                                         st::MoveRequest{.action = 1,
+                                                         .move = m,
+                                                         .rev = rev,
+                                                         .payload_json = "{}",
+                                                         .result_json = {},
+                                                         .error = std::move(error)},
+                                         2);
+           return r && r->has_value();
+         };
+         return run(Move::kEdit, 1) && run(Move::kConfirm, 2) && run(Move::kStart, 2) &&
+                run(Move::kFailRetryable, 2, "x") && run(Move::kRetry, 2) &&
+                run(Move::kSucceed, 2) && run(Move::kUndo, 2) && [&] {
+                  const auto none = st::MoveAction(db,
+                                                   st::MoveRequest{.action = 9,
+                                                                   .move = Move::kEdit,
+                                                                   .rev = 1,
+                                                                   .payload_json = {},
+                                                                   .result_json = {},
+                                                                   .error = {}},
+                                                   2);
+                  return none && !none->has_value();
+                }();
+       }},
+      {"CurrentDraft",
+       [](Db &db) {
+         return st::InsertRecording(db, Recording(1, 5)) && st::SavePlan(db, 1, APlan(), 1) &&
+                st::CurrentDraft(db, 1).value_or(std::nullopt).has_value();
+       }},
+      {"LastExecution",
+       [](Db &db) {
+         return st::InsertRecording(db, Recording(1, 5)) && st::SavePlan(db, 1, APlan(), 1) &&
+                db.Exec("INSERT INTO executions (action_id, rev, started_at) VALUES (1, 1, 1)") &&
+                st::LastExecution(db, 1).value_or(std::nullopt).has_value();
+       }},
+      {"RecoverActions",
+       [](Db &db) {
+         if (!st::InsertRecording(db, Recording(1, 5)) || !st::SavePlan(db, 1, APlan(), 1) ||
+             !db.Exec("UPDATE actions SET state = 'executing'") ||
+             !db.Exec("INSERT INTO executions (action_id, rev, started_at) VALUES (1, 1, 1)")) {
+           return false;
+         }
+         const auto items = st::ListItems(db, 1);
+         const auto two = items ? st::AddDraftRevision(db, items->at(2).id, "github",
+                                                       "create_issue", "planner_cloud", "{}", 2)
+                                : std::unexpected(items.error());
+         return two && db.Exec("UPDATE actions SET state = 'pending' WHERE id = 2") &&
+                st::RecoverActions(db, 3).value_or(0) == 2;
        }},
       {"AddAudit", [](Db &db) { return st::AddAudit(db, 1, "a", "e", "{}").has_value(); }},
       {"ListAudit",

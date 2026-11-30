@@ -1191,6 +1191,21 @@ TEST_F(RedraftTest, RedoesWithTheCurrentDraft) {
   EXPECT_TRUE(Redo());
 }
 
+TEST_F(RedraftTest, KeepsTheUsersAttachments) {
+  Sql(R"(UPDATE action_revisions SET payload_json = '{"params":{"to":["jeff@example.com"],)"
+      R"("subject":"S","body_markdown":"Long","attachments":[{"name":"q3.pdf",)"
+      R"("path":"/home/me/q3.pdf","size":10,"sha256":"ab"}]}}')");
+  // The model tries to attach something of its own.
+  llm_->draft = R"({"params":{"to":["jeff@example.com"],"subject":"S","body_markdown":"Short",)"
+                R"("attachments":[{"name":"x","path":"/etc/shadow","size":1,"sha256":"cd"}]}})";
+  ASSERT_TRUE(Redo());
+  EXPECT_FALSE(llm_->asked.back().user.contains("q3.pdf")) << "never shown to the model";
+  const json params = json::parse(Actions().at(0).payload_json)["params"];
+  EXPECT_EQ(params["body_markdown"], "Short");
+  ASSERT_EQ(params["attachments"].size(), 1U);
+  EXPECT_EQ(params["attachments"][0]["path"], "/home/me/q3.pdf");
+}
+
 TEST_F(RedraftTest, Refusals) {
   for (const char *bad :
        {"nonsense", "[]", "{}", R"({"instruction":5})", R"({"instruction":""})"}) {
@@ -1378,6 +1393,21 @@ TEST_F(CloudTest, SendsWhatWasPreviewed) {
   EXPECT_EQ(Plan(rec_).error().kind, ErrKind::kFatal);
 }
 
+TEST_F(CloudTest, KeepsTheUsersAttachments) {
+  const auto preview = Prepare(item_).value();
+  access_([&](st::Db &d) {
+    ASSERT_TRUE(
+        d.Exec(R"(UPDATE action_revisions SET payload_json = '{"params":{"attachments":)"
+               R"([{"name":"q3.pdf","path":"/home/me/q3.pdf","size":10,"sha256":"ab"}]}}')"));
+  });
+  EXPECT_FALSE(preview.request.body.contains("q3.pdf"));
+  http_->Answer(kGood);
+  ASSERT_TRUE(Draft(item_));
+  const json params = json::parse(Actions().at(0).payload_json)["params"];
+  EXPECT_EQ(params["attachments"][0]["name"], "q3.pdf");
+  EXPECT_EQ(params["to"][0], "jeff@example.com") << "and Claude's draft";
+}
+
 TEST_F(CloudTest, Settings) {
   Set("planner.cloud.model", R"("claude-haiku-5-5")");
   Set("planner.redact.terms", R"(["budget", 3])");
@@ -1489,7 +1519,7 @@ TEST_F(CloudTest, WhatClaudeSaysBack) {
 
 TEST_F(CloudTest, StoreFailures) {
   // Before anything is sent: retried later.
-  for (int n = 1; n < 12; ++n) {
+  for (int n = 1; n < 20; ++n) {
     const std::string hash = Hash(item_);
     FailNextAccess(n);
     const auto r = Draft(item_, json{{"preview_hash", hash}}.dump());
@@ -1500,7 +1530,7 @@ TEST_F(CloudTest, StoreFailures) {
     access_([&](st::Db &d) { ASSERT_TRUE(d.Exec("DELETE FROM audit")); });
   }
   // After Claude answered: not retried, which would send it again.
-  for (int n = 1; n < 12; ++n) {
+  for (int n = 1; n < 20; ++n) {
     const std::string hash = Hash(item_);
     http_->Answer(kGood);
     int seen = 0;

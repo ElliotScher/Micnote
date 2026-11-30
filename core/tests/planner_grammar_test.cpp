@@ -13,8 +13,10 @@ namespace {
 using micnote::planner::DraftSchema;
 using micnote::planner::FinishDraft;
 using micnote::planner::GbnfLiteral;
+using micnote::planner::KeepUserOnly;
 using micnote::planner::SchemaRegistry;
 using micnote::planner::ToGrammar;
+using micnote::planner::WithoutUserOnly;
 using nlohmann::json;
 
 // The rules for a schema, without the shared ones.
@@ -72,6 +74,33 @@ TEST(Grammar, DraftsOfEveryAction) {
   EXPECT_TRUE(p["verdict"].contains("x-nullable"));
   EXPECT_FALSE(p["repo"].contains("x-nullable")) << "text can be left empty instead";
   EXPECT_FALSE(p["comments"].contains("x-nullable"));
+}
+
+TEST(Grammar, UserOnlyFieldsAreNotTheModels) {
+  const auto reg = SchemaRegistry::Builtin().value();
+  const auto *email = reg.Find("email", "send_email");
+  ASSERT_TRUE(email->params_schema["properties"].contains("attachments"));
+  const json s = DraftSchema(email->params_schema);
+  EXPECT_FALSE(s["properties"]["params"]["properties"].contains("attachments"))
+      << "left out of what the model may write";
+  EXPECT_FALSE(ToGrammar(s).contains("attachments"));
+  EXPECT_EQ(WithoutUserOnly({{"to", 1}, {"attachments", 2}}), json({{"to", 1}}));
+  EXPECT_EQ(WithoutUserOnly("text"), "text");
+  // A new draft keeps the user's.
+  const json files = {{{"name", "a.pdf"}, {"path", "/a.pdf"}, {"size", 3}, {"sha256", "ab"}}};
+  json d = {{"params", {{"to", {"x@y.zz"}}}}};
+  KeepUserOnly(d, {{"params", {{"attachments", files}, {"to", {"old@y.zz"}}}}});
+  EXPECT_EQ(d["params"]["attachments"], files);
+  EXPECT_EQ(d["params"]["to"], json({"x@y.zz"})) << "only the user-only fields";
+  for (const json &previous :
+       {json("x"), json::object(), json({{"params", 3}}), json({{"params", {{"to", 1}}}})}) {
+    json same = {{"params", {{"to", 1}}}};
+    KeepUserOnly(same, previous);
+    EXPECT_EQ(same, json({{"params", {{"to", 1}}}})) << previous.dump();
+  }
+  json not_a_draft = "x";
+  KeepUserOnly(not_a_draft, {{"params", {{"attachments", files}}}});
+  EXPECT_EQ(not_a_draft, "x");
 }
 
 json Finish(const micnote::planner::ActionType &a, const char *output) {

@@ -1,0 +1,17 @@
+# The app's main.c: it blinks the LED, and gives up (returns 1) when the LED
+# isn't ready or can't be configured.
+tests:
+  micnote.app_main:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    tags: app
+  micnote.app_main.bad_led:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    tags: app
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=open_drain.overlay

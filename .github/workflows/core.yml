@@ -6,7 +6,11 @@
 #   timeout-minutes, so the 6 h default applies: the runner's apt mirror is
 #   sometimes slow enough to take most of an hour to fetch clang-20.
 # - coverage: gcc --coverage + gcovr; 100% line, function and branch coverage
-#   of Micnote's own code (gcovr.cfg) or the job fails.
+#   of Micnote's own code (gcovr.cfg) or the job fails. Two builds, merged:
+#   `coverage` (the optional parts off, as the app ships) and `coverage-full`
+#   (speech recognition, the local language model and HTTPS on, their tests
+#   run against real models: whisper tiny.en and the manifest's Qwen3.5 4B,
+#   both pinned by SHA-256 and cached). See docs/testing.md.
 # - lint: clang-format and clang-tidy.
 # - asr: the optional speech recognition (-DMICNOTE_ASR=ON, whisper.cpp),
 #   built at -O2 and run against ggml-tiny.en (pinned below, cached).
@@ -124,22 +128,58 @@ jobs:
 
   coverage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The full build compiles whisper.cpp and llama.cpp; the local model's
+    # tests take a few minutes on the CPU.
+    timeout-minutes: 90
     env:
       CC: gcc-14
       CXX: g++-14
+      ASR_MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
+      ASR_MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev
-      - name: Build and test with coverage
+      - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev libcurl4-openssl-dev
+      # The language model the tests plan with, as the manifest pins it.
+      - id: llm
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import json
+          m = next(m for m in json.load(open("models/manifest.json"))["models"]
+                   if m["id"] == "qwen3.5-4b-q4_k_m")
+          print(f"url={m['url']}")
+          print(f"sha256={m['sha256']}")
+          PY
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ci-models
+          key: coverage-models-${{ env.ASR_MODEL_SHA256 }}-${{ steps.llm.outputs.sha256 }}
+      - name: Models
+        env:
+          LLM_URL: ${{ steps.llm.outputs.url }}
+          LLM_SHA256: ${{ steps.llm.outputs.sha256 }}
+        run: |
+          mkdir -p ci-models
+          [ -f ci-models/ggml-tiny.en.bin ] || curl -fsSL -o ci-models/ggml-tiny.en.bin "$ASR_MODEL_URL"
+          [ -f ci-models/llm.gguf ] || curl -fsSL -o ci-models/llm.gguf "$LLM_URL"
+          echo "$ASR_MODEL_SHA256  ci-models/ggml-tiny.en.bin" | shasum -a 256 -c
+          echo "$LLM_SHA256  ci-models/llm.gguf" | shasum -a 256 -c
+      - name: Build and test with coverage (the optional parts off)
         run: |
           cmake --preset coverage
           cmake --build --preset coverage
           ctest --preset coverage
-      - name: Coverage gate (100%, see gcovr.cfg)
+      - name: Build and test with coverage (speech, local model, HTTPS on)
+        env:
+          MICNOTE_TEST_MODEL: ${{ github.workspace }}/ci-models/ggml-tiny.en.bin
+          MICNOTE_TEST_LLM: ${{ github.workspace }}/ci-models/llm.gguf
+        run: |
+          cmake --preset coverage-full
+          cmake --build --preset coverage-full
+          ctest --preset coverage-full
+      - name: Coverage gate (100% of both builds together, see gcovr.cfg)
         run: |
           gcovr_version="$(sed -n 's/^GCOVR_VERSION=\([^[:space:]#]*\).*/\1/p' tools/versions.env)"
-          pipx run "gcovr==$gcovr_version" --gcov-executable gcov-14 build/coverage
+          pipx run "gcovr==$gcovr_version" --gcov-executable gcov-14 build/coverage build/coverage-full
 
   # micnote_asr (core/src/asr/, stage 2 PR 4): only its own test executable
   # and the CLI, at RelWithDebInfo. The model is the smallest English one,

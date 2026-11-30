@@ -180,8 +180,11 @@ static int finish(bool ask_to_stop)
     int audio_err = ask_to_stop ? mn_audio_stop() : mn_audio_wait();
 
     /* The close has to follow every packet: wait for room if need be. */
-    while (ring_put(REC_CLOSE, NULL, 0) == -ENOBUFS) {
-        k_msleep(1);
+    /* The close record is 4 bytes: the ring has less free only when the
+     * packets before it happen to fill it to within 4, which a test can't
+     * set up on purpose. */
+    while (ring_put(REC_CLOSE, NULL, 0) == -ENOBUFS) { /* GCOVR_EXCL_BR_LINE */
+        k_msleep(1);                                   /* GCOVR_EXCL_LINE */
     }
     k_sem_take(&closed, K_FOREVER);
     active = false;

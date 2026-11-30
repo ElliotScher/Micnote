@@ -107,7 +107,9 @@ bool mn_led_at(const struct mn_led_pattern *p, uint32_t t_ms, struct mn_rgb *out
     if (p->loop) {
         t_ms %= length;
     }
-    for (size_t i = 0; i < p->n_steps; i++) {
+    /* t_ms < length, so a step always matches and the loop never ends by
+     * itself. */
+    for (size_t i = 0; i < p->n_steps; i++) { /* GCOVR_EXCL_BR_LINE */
         const struct mn_led_step *s = &p->steps[i];
 
         if (t_ms >= s->ms) {
@@ -129,7 +131,7 @@ bool mn_led_at(const struct mn_led_pattern *p, uint32_t t_ms, struct mn_rgb *out
         out->b = lerp(from.b, s->color.b, t_ms, s->ms);
         return true;
     }
-    return false; /* unreachable: t_ms < length */
+    return false; /* GCOVR_EXCL_LINE: unreachable, as above */
 }
 
 bool mn_haptic_at(const struct mn_haptic_pattern *p, uint32_t t_ms, bool *on)

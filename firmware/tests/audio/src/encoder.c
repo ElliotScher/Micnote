@@ -1,11 +1,13 @@
 #include "encoder.h"
 
 #include <errno.h>
+#include <opus.h>
 #include <string.h>
 
 #include <zephyr/sys/crc.h>
 #include <zephyr/ztest.h>
 
+#include "faults.h"
 #include "voice.h"
 
 /* Same input and settings as tests/opus, whose packet stream has this
@@ -139,6 +141,35 @@ ZTEST(encoder, test_init_checks)
     for (int cx = 0; cx <= 10; cx++) {
         zassert_ok(mn_enc_init(&enc, cx, collect_sink, &c));
     }
+}
+
+/* When Opus itself fails (../common/faults.h). */
+ZTEST(encoder, test_opus_failures)
+{
+    struct collect c = {0};
+
+    mn_fault_len("opus_encoder_get_size", 1, sizeof(enc.state) + 1);
+    zassert_equal(mn_enc_init(&enc, 3, collect_sink, &c), -ENOMEM, "a state too big");
+    static const struct {
+        const char *fn;
+        int nth;
+    } steps[] = {
+        {"opus_encoder_init", 1},
+        {"opus_encoder_ctl", 1}, /* bitrate */
+        {"opus_encoder_ctl", 2}, /* VBR */
+        {"opus_encoder_ctl", 3}, /* complexity */
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(steps); i++) {
+        mn_fault_status(steps[i].fn, steps[i].nth, OPUS_INTERNAL_ERROR);
+        zassert_equal(mn_enc_init(&enc, 3, collect_sink, &c), -EIO, "%s %d", steps[i].fn,
+                      steps[i].nth);
+    }
+    mn_fault_clear();
+    zassert_ok(mn_enc_init(&enc, 3, collect_sink, &c));
+    mn_fault_status("opus_encode", 1, OPUS_INTERNAL_ERROR);
+    zassert_equal(mn_enc_push(&enc, voice, MN_ENC_FRAME_SAMPLES), -EIO);
+    mn_fault_clear();
 }
 
 ZTEST_SUITE(encoder, NULL, setup, NULL, NULL, NULL);

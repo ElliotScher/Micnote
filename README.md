@@ -195,7 +195,7 @@ west update
   ```
   Other presets: `asan`, `fuzz` and `release` (`CC=clang CXX=clang++` for the first two), plus `windows-msvc`, `android-arm64` and `ios`.
   *`asan` builds with extra checks that catch memory mistakes; `fuzz` builds the fuzzers, which feed random input to the code to find crashes; `release` is the optimised build. `CC=clang CXX=clang++` in front of a command chooses the clang compiler. The last three build for Windows with Microsoft's compiler, for Android, and for iPhone.*
-  CI requires 100% line, function and branch coverage of `core/`'s own code: run the `coverage` preset (gcc) and then `gcovr build/coverage` to check locally (`gcovr.cfg` has the rules).
+  CI requires 100% line, function and branch coverage of every part of the project, the core included: [Testing and coverage](docs/testing.md) says how each part is measured and how to run the checks yourself.
   *CI (Continuous Integration) is the set of servers that automatically build and test every change. "Coverage" measures how much of the code the tests actually run; Micnote requires every line, every function, and both sides of every decision in the code to be tested.*
 - **Speech recognition (optional):** the `asr` preset adds whisper.cpp and `micnote-cli transcribe`. `micnote-cli models list` shows the models this machine would use, where to download them, and which are already there; `micnote-cli models verify` checks downloaded files against their pinned SHA-256.
   *Turning speech into text needs a large AI model file (from about 60 MB to about 570 MB). `models list` tells you which one suits your computer and gives the command to download it; `models verify` confirms the download is exactly the expected file.*
@@ -275,6 +275,7 @@ Every document opens with a short plain-language summary, then goes into full de
 | [Master plan](docs/PLAN.md) | Every design decision, and the milestone checklist |
 | [Stage plans](docs/stages/README.md) | One detailed plan per stage, with task checkboxes |
 | [Development setup](docs/dev-setup.md) | Installing the tools by hand, editor setup, troubleshooting |
+| [Testing and coverage](docs/testing.md) | The 100% coverage rule, how each part is tested, and how to check it |
 | [Protocol](docs/protocol.md) | Exactly how the puck and the app talk |
 | [Threat model](docs/threat-model.md) | What's protected, from whom, and how |
 | [Action schema](docs/action-schema.md) | What an action draft looks like |

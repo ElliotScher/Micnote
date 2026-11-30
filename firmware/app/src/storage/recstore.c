@@ -134,9 +134,10 @@ int mn_rec_open(struct mn_rec *r, const char *dir, const struct mn_rec_params *p
     /* A recording is never overwritten, finished or not. */
     char done[MN_RECSTORE_PATH_MAX];
 
+    /* Shorter than the .part path just made, so it fits too. */
     ret = rec_path(done, dir, p->rec_id, ".mnr");
-    if (ret < 0) {
-        goto out;
+    if (ret < 0) { /* GCOVR_EXCL_BR_LINE */
+        goto out;  /* GCOVR_EXCL_LINE */
     }
     if (fs_stat(r->path, &entry) == 0 || fs_stat(done, &entry) == 0) {
         ret = -EEXIST;
@@ -161,9 +162,10 @@ int mn_rec_open(struct mn_rec *r, const char *dir, const struct mn_rec_params *p
         }
     }
 
+    /* The buffer is the header's size and the fields were checked above. */
     ret = mn_mnr_header_write(&h, header, sizeof(header));
-    if (ret < 0) {
-        goto out;
+    if (ret < 0) { /* GCOVR_EXCL_BR_LINE */
+        goto out;  /* GCOVR_EXCL_LINE */
     }
     ret = mn_header_core_hash(header, r->core_hash);
     if (ret < 0) {
@@ -460,9 +462,11 @@ static bool parse_name(const char *name, const char *ext, uint64_t *rec_id)
         const char c = name[i];
         unsigned int digit;
 
-        if (c >= '0' && c <= '9') {
+        /* Each range check compiles (-Os) to one comparison, leaving gcov a
+         * second branch no character reaches; tests feed '!', 'A' and 'g'. */
+        if (c >= '0' && c <= '9') { /* GCOVR_EXCL_BR_LINE */
             digit = (unsigned int)(c - '0');
-        } else if (c >= 'a' && c <= 'f') {
+        } else if (c >= 'a' && c <= 'f') { /* GCOVR_EXCL_BR_LINE */
             digit = (unsigned int)(c - 'a' + 10);
         } else {
             return false;
@@ -571,17 +575,23 @@ int mn_recstore_list(const char *dir, uint64_t after_id, struct mn_recstore_info
         }
         size_t at = n;
 
+        /* GCOVR_EXCL_START: LittleFS lists names sorted, so ids come in
+         * order and each goes at the end; this keeps a file system that
+         * doesn't sort correct too. */
         while (at > 0 && ids[at - 1] > id) {
             at--;
         }
+        /* GCOVR_EXCL_STOP */
         if (at == max) {
             *more = true;
             continue;
         }
+        /* GCOVR_EXCL_START: as above, only out of order. */
         if (n == max) {
             *more = true; /* the largest one drops off the end */
             n--;
         }
+        /* GCOVR_EXCL_STOP */
         memmove(&ids[at + 1], &ids[at], (n - at) * sizeof(ids[0]));
         ids[at] = id;
         n++;

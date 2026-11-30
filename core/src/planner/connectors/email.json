@@ -54,6 +54,38 @@
           "body_markdown": {
             "type": "string",
             "description": "Markdown."
+          },
+          "attachments": {
+            "type": "array",
+            "description": "Files the user attached in the editor; never drafted.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "path",
+                "size",
+                "sha256"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The file's name, as sent."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Where it is on this device."
+                },
+                "size": {
+                  "type": "integer",
+                  "description": "Bytes."
+                },
+                "sha256": {
+                  "type": "string",
+                  "description": "Its SHA-256 in hex, when attached: a file that changed since isn't sent."
+                }
+              }
+            }
           }
         }
       }

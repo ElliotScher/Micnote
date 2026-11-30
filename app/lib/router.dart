@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'actions/actions_page.dart';
 import 'features/devices/devices_page.dart';
 import 'features/onboarding/onboarding_page.dart';
 import 'features/settings/settings_page.dart';
@@ -18,6 +19,7 @@ abstract final class Routes {
   static const home = '/';
   static const settings = '/settings';
   static const devices = '/devices';
+  static const actions = '/actions';
 }
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -51,6 +53,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: Routes.home, builder: (_, _) => const HomeShell()),
       GoRoute(path: Routes.settings, builder: (_, _) => const SettingsPage()),
       GoRoute(path: Routes.devices, builder: (_, _) => const DevicesPage()),
+      GoRoute(path: Routes.actions, builder: (_, _) => const ActionsPage()),
     ],
   );
   ref.onDispose(router.dispose);

@@ -6,11 +6,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "actions/lifecycle.hpp"
 #include "store/db.hpp"
 
 namespace micnote::store {
@@ -178,6 +180,11 @@ struct StoredAction {
   std::string author;
   std::string payload_json;  // the current revision's
   std::int64_t updated_at = 0;
+  // The revision the user confirmed (stage 4): the only one that may run.
+  std::optional<std::int64_t> confirmed_revision;
+  // A UUIDv7 made with the action: connectors use it so a retry can't do
+  // the same thing twice.
+  std::string idempotency_key;
 };
 
 // Stores a recording's plan (each draft as revision 1 of a new action, by the
@@ -192,6 +199,8 @@ DbResult<std::vector<StoredItem>> ListItems(Db &db, std::int64_t recording);
 DbResult<std::vector<StoredAction>> ListActions(Db &db, std::optional<std::int64_t> recording);
 DbResult<std::optional<StoredAction>> GetAction(Db &db, std::int64_t id);
 DbResult<std::optional<StoredItem>> GetItem(Db &db, std::int64_t id);
+// The current revision's payload of the item's action, if it has one.
+DbResult<std::optional<std::string>> CurrentDraft(Db &db, std::int64_t item);
 // A new draft for an item: the next revision of its action, or revision 1 of
 // a new one if it has none. `author` is planner_local, planner_cloud or user.
 // nullopt (nothing written) if the item has gone, or its action is past
@@ -199,6 +208,54 @@ DbResult<std::optional<StoredItem>> GetItem(Db &db, std::int64_t id);
 DbResult<std::optional<std::int64_t>> AddDraftRevision(
     Db &db, std::int64_t item, const std::string &connector, const std::string &type,
     const std::string &author, const std::string &payload_json, std::int64_t now);
+
+// ---- an action's life (stage 4 PR 3; actions/lifecycle.hpp) -------------------------
+
+struct MoveRequest {
+  std::int64_t action = 0;
+  actions::Move move = actions::Move::kEdit;
+  // The revision the app is looking at: a move from a stale view is refused.
+  std::int64_t rev = 0;
+  std::string payload_json;  // edit: the new draft
+  std::string result_json;   // succeed, fail, undo: what the connector returned
+  std::string error;         // fail, fail_retryable: why
+};
+
+struct MoveOutcome {
+  actions::State from{};
+  actions::State to{};
+  std::int64_t revision = 0;   // the current one, after the move
+  std::int64_t execution = 0;  // the executions row a run started or ended
+};
+
+enum class MoveRefusal : std::uint8_t {
+  kNoAction,       // no such action
+  kNotAllowed,     // not a move its state allows
+  kStaleRevision,  // `rev` isn't the current (or the confirmed) revision
+};
+
+// One move, in one transaction: the state, the revision (edit), the
+// confirmed revision (confirm), the executions row (a run starting or
+// ending) and an audit entry (ids and states, never the draft).
+DbResult<std::expected<MoveOutcome, MoveRefusal>> MoveAction(Db &db, const MoveRequest &req,
+                                                             std::int64_t now);
+
+struct Execution {
+  std::int64_t id = 0;
+  std::int64_t rev = 0;
+  std::int64_t started_at = 0;
+  std::optional<std::int64_t> finished_at;
+  std::string outcome;      // "" while it runs; done, failed, failed_retryable, undone
+  std::string result_json;  // what the connector returned ({} if nothing yet)
+  std::string error;
+};
+// The action's latest run, if it has had one.
+DbResult<std::optional<Execution>> LastExecution(Db &db, std::int64_t action);
+
+// When the core opens: an action left in a send window goes back to
+// confirming (never sent silently), and one left executing becomes
+// failed_retryable (its outcome isn't known). Returns how many moved.
+DbResult<std::int64_t> RecoverActions(Db &db, std::int64_t now);
 
 // ---- audit -------------------------------------------------------------------------
 

@@ -129,6 +129,8 @@ class Context {
   [[nodiscard]] planner::LiveRegistry &schemas() { return schemas_; }
   [[nodiscard]] secrets::Secrets &secrets() { return *secrets_; }
   void Emit(const std::string &event_json) const;
+  // Milliseconds since 1970, by the context's clock (tests set it).
+  [[nodiscard]] std::int64_t Now() const { return options_.now(); }
 
  private:
   Context(std::filesystem::path data_dir, std::unique_ptr<secrets::Secrets> secrets, store::Db db,

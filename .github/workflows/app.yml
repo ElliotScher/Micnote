@@ -135,6 +135,13 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ needs.versions.outputs.java }}
+          # Reuse Gradle's downloads between runs: fetching them fresh from
+          # Maven Central every time gets runners rate-limited (HTTP 429).
+          cache: gradle
+      # Maven Central rate-limits GitHub's runners; the init script sends
+      # every Gradle build, the Flutter SDK's included, to Google's mirror.
+      - if: matrix.platform == 'android'
+        run: install -D .github/gradle/central-mirror.init.gradle ~/.gradle/init.d/central-mirror.init.gradle
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ needs.versions.outputs.flutter }}

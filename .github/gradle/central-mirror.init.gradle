@@ -1,0 +1,39 @@
+// CI only: send Gradle's Maven Central downloads to Google's mirror of it.
+//
+// Maven Central rate-limits GitHub's shared runners (HTTP 429), which fails
+// the Android build. An init script reaches every build Gradle runs, so this
+// also covers the Flutter SDK's own Gradle plugin, whose repositories the
+// project can't change. The mirror is a full copy of Maven Central.
+//
+// The workflow copies this file into ~/.gradle/init.d/.
+
+def central = 'https://repo.maven.apache.org/maven2'
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+// mavenCentral() entries: same files, fetched from the mirror instead.
+def redirect = { RepositoryHandler repos ->
+    repos.withType(MavenArtifactRepository).configureEach { r ->
+        if (r.url.toString().startsWith(central)) {
+            r.url = mirror
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    // The plugin portal answers for plugins hosted on Maven Central by
+    // forwarding to Maven Central, so look in the mirror first. Declaring a
+    // repository here replaces the default portal, so add the portal back
+    // after the mirror.
+    settings.pluginManagement.repositories {
+        maven { name = 'MavenCentralMirror'; url = mirror }
+        gradlePluginPortal()
+    }
+    redirect(settings.pluginManagement.repositories)
+    redirect(settings.dependencyResolutionManagement.repositories)
+    redirect(settings.buildscript.repositories)
+}
+
+gradle.beforeProject { project ->
+    redirect(project.buildscript.repositories)
+    redirect(project.repositories)
+}

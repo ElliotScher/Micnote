@@ -86,6 +86,11 @@ TEST(Grammar, UserOnlyFieldsAreNotTheModels) {
   EXPECT_FALSE(ToGrammar(s).contains("attachments"));
   EXPECT_EQ(WithoutUserOnly({{"to", 1}, {"attachments", 2}}), json({{"to", 1}}));
   EXPECT_EQ(WithoutUserOnly("text"), "text");
+  // An issue's milestone too: GitHub wants its number.
+  const auto *issue = reg.Find("github", "create_issue");
+  ASSERT_TRUE(issue->params_schema["properties"].contains("milestone"));
+  EXPECT_FALSE(ToGrammar(DraftSchema(issue->params_schema)).contains("milestone"));
+  EXPECT_EQ(WithoutUserOnly({{"repo", "a/b"}, {"milestone", 3}}), json({{"repo", "a/b"}}));
   // A new draft keeps the user's.
   const json files = {{{"name", "a.pdf"}, {"path", "/a.pdf"}, {"size", 3}, {"sha256", "ab"}}};
   json d = {{"params", {{"to", {"x@y.zz"}}}}};

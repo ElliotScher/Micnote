@@ -407,6 +407,84 @@ TEST_F(ContextTest, MovingAnAction) {
   EXPECT_TRUE(changed);
 }
 
+// A review drafted on a pull request that later moved: the app re-anchors
+// it, replaces the pull request kept with the item, and confirm checks the
+// comments against the new diff (stage 4 PR 5).
+TEST_F(ContextTest, AnItemsPullRequestCanBeReplaced) {
+  st::Db db = Side();
+  const std::int64_t rec = SeedRecording(db, 7);
+  const auto pr = [](const std::string &patch) {
+    return json{{"repo", "a/b"},
+                {"number", 3},
+                {"head_sha", "abc"},
+                {"files", {{{"path", "x.cpp"}, {"patch", patch}}}}};
+  };
+  const json review = {
+      {"connector", "github"},
+      {"type", "review_pr"},
+      {"schema_version", 1},
+      {"params",
+       {{"repo", "a/b"},
+        {"number", 3},
+        {"verdict", "COMMENT"},
+        {"summary_markdown", "One thing."},
+        {"comments",
+         {{{"path", "x.cpp"}, {"line", 5}, {"side", "RIGHT"}, {"body_markdown", "Why?"}}}}}}};
+  ASSERT_TRUE(st::SavePlan(db, rec,
+                           {{.kind = "todo",
+                             .text = "review PR 3",
+                             .said = "review PR 3 on b",
+                             .start_ms = 0,
+                             .end_ms = 1,
+                             .connector = "github",
+                             .action_type = "review_pr",
+                             .draft_json = review.dump(),
+                             .intent = "github.review_pr",
+                             .context_json = json{{"pr", pr("@@ -1,1 +1,2 @@\n a\n+b")}}.dump()}},
+                           5)
+                  .value());
+  const json items = Call("items.list@1", json{{"recording", rec}}.dump()).body["items"];
+  ASSERT_EQ(items.size(), 1U);
+  EXPECT_EQ(items[0]["context"]["pr"]["head_sha"], "abc") << "the app sees what was looked up";
+  const std::int64_t item = items[0]["id"];
+  const std::int64_t action = st::ListActions(db, rec).value().at(0).id;
+  const auto confirm = [&] {
+    return Call("actions.move@1", json{{"action", action}, {"move", "confirm"}, {"rev", 1}}.dump());
+  };
+  EXPECT_EQ(confirm().status, MN_E_INVALID) << "line 5 isn't in the old diff";
+
+  auto r = Call("items.set_context@1",
+                json{{"item", item}, {"pr", pr("@@ -1,1 +1,5 @@\n a\n+b\n+c\n+d\n+e")}}.dump());
+  ASSERT_EQ(r.status, MN_OK) << r.body;
+  EXPECT_EQ(r.body["context"]["pr"]["files"][0]["path"], "x.cpp");
+  EXPECT_EQ(confirm().status, MN_OK) << "it is in the new one";
+
+  // Bad requests.
+  EXPECT_EQ(Call("items.set_context@1", R"({"pr":{}})").status, MN_E_INVALID);
+  EXPECT_EQ(Call("items.set_context@1", json{{"item", item}}.dump()).status, MN_E_INVALID);
+  EXPECT_EQ(Call("items.set_context@1", json{{"item", item}, {"pr", 1}}.dump()).status,
+            MN_E_INVALID);
+  EXPECT_EQ(Call("items.set_context@1", R"({"item":999,"pr":{}})").status, MN_E_NOT_FOUND);
+  // A context that isn't an object (never written so) is started afresh.
+  ASSERT_TRUE(db.Exec("UPDATE items SET context_json = 'x'"));
+  EXPECT_EQ(Call("items.list@1", json{{"recording", rec}}.dump()).body["items"][0]["context"],
+            json::object());
+  r = Call("items.set_context@1", json{{"item", item}, {"pr", {{"number", 3}}}}.dump());
+  EXPECT_EQ(r.body["context"], json({{"pr", {{"number", 3}}}}));
+  // The store failing at each of its calls.
+  for (int n = 1;; ++n) {
+    st::Db::FailAfter(n);
+    r = Call("items.set_context@1", json{{"item", item}, {"pr", json::object()}}.dump());
+    const bool pending = st::Db::FaultPending();
+    st::Db::FailAfter(0);
+    if (pending) {
+      EXPECT_EQ(r.status, MN_OK);
+      break;
+    }
+    EXPECT_EQ(r.status, MN_E_IO) << n;
+  }
+}
+
 TEST_F(ContextTest, StoreErrorsAreReportedNotThrown) {
   // Every method that reads the store, with its first database call failing.
   for (const char *m : {"devices.list@1", "recordings.list@1", "settings.get@1", "settings.set@1",

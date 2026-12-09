@@ -115,8 +115,9 @@ File a new issue in a GitHub repository. **Risk:** medium. **Context fetchers:**
 | `body_markdown` | text | yes | Markdown. |
 | `labels` | list of text |  | Existing label names. |
 | `assignees` | list of text |  | GitHub usernames. |
+| `milestone` | whole number |  | **User-only:** the milestone's number, chosen in the editor from the repository's open milestones (the planner can't know the numbers). Added 2026-12-02 without a version change: drafts without it stay valid. |
 
-**Also checked:** `repo` is `owner/name`; `title` one line, up to 256; body up to 65,536 (it may be empty).
+**Also checked:** `repo` is `owner/name`; `title` one line, up to 256; body up to 65,536 (it may be empty); `milestone` 1 or more.
 
 ```json
 {
@@ -164,6 +165,8 @@ Review a GitHub pull request: a summary, a verdict and comments on lines. **Risk
 
 **Also checked:** `repo` is `owner/name`; `number` and every `line` 1 or more; summary up to 65,536; a review that isn't `APPROVE` needs a summary or a comment; a comment's body isn't empty; when the diff is known, each comment is on one of its lines.
 
+The diff a review is checked against is the pull request kept with its item: the `github.pr` lookup when it was drafted, or, if the app re-anchored the review on a newer version, that version (`items.set_context@1`). The review is submitted on that version's commit (`head_sha`).
+
 ```json
 {
   "repo": "ElliotScher/Micnote",
@@ -185,10 +188,11 @@ Review a GitHub pull request: a summary, a verdict and comments on lines. **Risk
 
 #### `create_event`
 
-Create a calendar event. **Risk:** medium. **Context fetchers:** `contacts.lookup`, `calendar.free_busy`.
+Create a calendar event. **Risk:** medium. **Context fetchers:** `contacts.lookup`, `calendar.free_busy`, `email.accounts`.
 
 | Field | Type | Required | |
 |---|---|---|---|
+| `account_id` | text |  | The account whose calendar it goes on; the default one if absent. A Google or Microsoft account connected for email, whose sign-in allows its calendar. Added 2026-12-09 without a version change: drafts without it stay valid. |
 | `title` | text | yes | One line. |
 | `start` | date and time | yes | RFC 3339 with an offset. |
 | `end` | date and time | yes | RFC 3339 with an offset; after start. |
@@ -213,10 +217,11 @@ Create a calendar event. **Risk:** medium. **Context fetchers:** `contacts.looku
 
 #### `create_reminder`
 
-Create a reminder or task for the user. **Risk:** low. **Context fetchers:** none.
+Create a reminder or task for the user. **Risk:** low. **Context fetchers:** `email.accounts`.
 
 | Field | Type | Required | |
 |---|---|---|---|
+| `account_id` | text |  | The account whose tasks it goes in; the default one if absent. A Google or Microsoft account connected for email, whose sign-in allows its tasks. Added 2026-12-09 without a version change. |
 | `title` | text | yes | One line. |
 | `due` | date and time |  | RFC 3339 with an offset. |
 | `list` | text |  | The list to add it to; the default one if absent. |

@@ -6,7 +6,9 @@
       "type": "create_reminder",
       "description": "Create a reminder or task for the user.",
       "risk": "low",
-      "context_fetchers": [],
+      "context_fetchers": [
+        "email.accounts"
+      ],
       "params_schema": {
         "type": "object",
         "additionalProperties": false,
@@ -14,6 +16,10 @@
           "title"
         ],
         "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "The account whose tasks it goes in; the default one if absent."
+          },
           "title": {
             "type": "string",
             "description": "One line."

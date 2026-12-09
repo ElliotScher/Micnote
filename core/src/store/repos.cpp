@@ -562,6 +562,12 @@ DbResult<std::optional<StoredItem>> GetItem(Db &db, std::int64_t id) {
   return ReadItem(s);
 }
 
+DbResult<bool> SetItemContext(Db &db, std::int64_t id, const std::string &context_json) {
+  MN_TRY_ASSIGN(s, db.Prepare("UPDATE items SET context_json = ? WHERE id = ?"));
+  MN_TRY(s.Bind(1, std::string_view(context_json)).Bind(2, id).Run());
+  return db.Changes() > 0;
+}
+
 DbResult<std::optional<std::string>> CurrentDraft(Db &db, std::int64_t item) {
   MN_TRY_ASSIGN(s, db.Prepare("SELECT r.payload_json FROM actions a JOIN action_revisions r ON "
                               "r.action_id = a.id AND r.rev = a.current_revision WHERE a.item_id = "

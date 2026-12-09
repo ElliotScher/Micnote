@@ -26,10 +26,12 @@ std::string GbnfLiteral(std::string_view text);
 nlohmann::json DraftSchema(const nlohmann::json &params_schema);
 
 // Fields only the user fills (stage 4 PR 4; decided 2026-11-29): an email's
-// attachments. A model never drafts them (they're left out of its grammar
-// and dropped from what it answers), never sees them (they're taken out of
-// the draft it's shown), and a new draft keeps the user's.
-inline constexpr std::array<std::string_view, 1> kUserOnlyFields{"attachments"};
+// attachments, and an issue's milestone (stage 4 PR 5: GitHub takes its
+// number, which the planner can't know). A model never drafts them (they're
+// left out of its grammar and dropped from what it answers), never sees them
+// (they're taken out of the draft it's shown), and a new draft keeps the
+// user's.
+inline constexpr std::array<std::string_view, 2> kUserOnlyFields{"attachments", "milestone"};
 
 // params without the user-only fields.
 nlohmann::json WithoutUserOnly(nlohmann::json params);

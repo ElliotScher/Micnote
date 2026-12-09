@@ -124,6 +124,19 @@ flutter run -d linux \
   --dart-define=MICNOTE_MICROSOFT_CLIENT_ID=<id>
 ```
 
+The same Google and Microsoft sign-in is used for **calendar and tasks** (stage 4 PR 6), so each registration has to allow those too:
+
+- **Google Cloud console:** turn on the Gmail, People, Google Calendar and Google Tasks APIs, and list these scopes on the consent screen: `gmail.send`, `contacts.readonly`, `calendar.events`, `calendar.freebusy` and `tasks`.
+- **Microsoft Entra (app registration › API permissions):** the delegated Graph permissions `Mail.Send`, `Contacts.Read`, `Calendars.ReadWrite` and `Tasks.ReadWrite`, with `openid`, `email` and `offline_access`.
+
+An account connected before calendar and tasks were added can't use them until it's connected again: Settings › Email accounts shows **Reconnect** beside it.
+
+**Connecting GitHub** needs the project's GitHub OAuth app, with **Enable Device Flow** ticked in its settings (github.com › Settings › Developer settings › OAuth Apps). Only its client ID is given; the device flow needs no secret, and the app's callback URL is never used:
+
+```sh
+flutter run -d linux --dart-define=MICNOTE_GITHUB_CLIENT_ID=<id>
+```
+
 Google's "secret" for a desktop client isn't confidential (Google says so; PKCE protects the sign-in), but keep it out of the repository anyway. Tests never use real IDs or reach a real service.
 
 Every build runs `packages/micnote_core/hook/build.dart`, which builds `core/` with CMake for the target, so `cmake` and `ninja` must be on `PATH` (Windows gets both from Visual Studio). On Linux the hook compiles with the `clang` Flutter finds on `PATH`, which must handle C++23 (`CLANG_MIN`, with libstdc++ 14).

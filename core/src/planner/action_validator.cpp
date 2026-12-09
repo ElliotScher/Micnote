@@ -196,9 +196,9 @@ class Checker {
       Add("/repo", "format", "must be owner/name");
     }
   }
-  void Number() {
-    if (Has("number") && (*params_)["number"] < 1) {
-      Add("/number", "range", "must be 1 or more");
+  void Number(const char *key = "number") {
+    if (Has(key) && (*params_)[key] < 1) {
+      Add(std::string("/") + key, "range", "must be 1 or more");
     }
   }
 
@@ -219,6 +219,7 @@ class Checker {
       RepoField();
       OneLine("title", 256);
       AtMost("body_markdown", 65536);
+      Number("milestone");
     } else if (name == "github.comment") {
       RepoField();
       Number();

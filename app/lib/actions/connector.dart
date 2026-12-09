@@ -97,3 +97,7 @@ abstract interface class Connector {
 
   Future<void> undo(ActionView action, Map<String, Object?> result);
 }
+
+/// An editor that needs the room (a pull request's diff): the editor dialog
+/// gives it most of the window, at a fixed height, and it scrolls itself.
+abstract interface class WideEditor implements Widget {}

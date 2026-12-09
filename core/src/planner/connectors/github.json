@@ -43,6 +43,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "milestone": {
+            "type": "integer",
+            "description": "The milestone's number, chosen in the editor."
           }
         }
       }

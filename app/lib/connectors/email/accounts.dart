@@ -11,6 +11,17 @@ import '../oauth.dart';
 
 enum EmailProvider { gmail, outlook, imap }
 
+/// What else a Google or Microsoft account is used for (stage 4 PR 6): the
+/// same sign-in, with more permissions. IMAP/SMTP accounts have neither.
+enum AccountUse {
+  calendar('calendar'),
+  tasks('tasks');
+
+  const AccountUse(this.label);
+
+  final String label;
+}
+
 /// How a mail server's connection is secured.
 enum MailSecurity { tls, starttls }
 
@@ -228,6 +239,21 @@ class EmailAccounts {
     return account;
   }
 
+  /// Signs in to a Gmail or Outlook account again, as the same address,
+  /// to allow what it's missing (calendar, tasks) or after it was signed
+  /// out. Its name and signature are kept.
+  Future<void> reconnect(EmailAccount a, OpenBrowser open) async {
+    final p = providerFor(a.provider)!;
+    final tokens = await oauth.signIn(p, open);
+    if (tokens.email?.toLowerCase() != a.id) {
+      throw OAuthFailed(
+        'That was ${tokens.email ?? 'another account'}, not ${a.address}: '
+        'sign in as ${a.address}.',
+      );
+    }
+    await add(a, jsonEncode(tokens.toJson()));
+  }
+
   /// An access token that works now: refreshed (and the refresh token's
   /// rotation saved) if it has expired, or if `force`.
   Future<String> accessToken(EmailAccount a, {bool force = false}) async {
@@ -246,6 +272,83 @@ class EmailAccounts {
       );
     }
     return tokens.access;
+  }
+
+  /// The permissions `use` needs from this kind of account; none for
+  /// IMAP/SMTP, which can't be used for it.
+  static List<String> scopesFor(EmailProvider p, AccountUse use) => switch ((
+    p,
+    use,
+  )) {
+    (EmailProvider.gmail, AccountUse.calendar) =>
+      OAuthProvider.googleCalendarScopes,
+    (EmailProvider.gmail, AccountUse.tasks) => OAuthProvider.googleTasksScopes,
+    (EmailProvider.outlook, AccountUse.calendar) =>
+      OAuthProvider.microsoftCalendarScopes,
+    (EmailProvider.outlook, AccountUse.tasks) =>
+      OAuthProvider.microsoftTasksScopes,
+    (EmailProvider.imap, _) => const [],
+  };
+
+  /// Whether the account's sign-in allows `use`. One connected before
+  /// calendar and tasks existed doesn't, until it's connected again.
+  Future<bool> allows(EmailAccount a, AccountUse use) async {
+    final needed = scopesFor(a.provider, use);
+    if (needed.isEmpty) return false;
+    final saved = await credentials.read(credentialKey('email', a.id));
+    if (saved == null) return false;
+    final granted = OAuthTokens.fromJson(
+      jsonDecode(saved) as Map<String, Object?>,
+    ).scopes;
+    return granted != null && needed.every((s) => hasScope(granted, s));
+  }
+
+  /// The uses a Google or Microsoft account's sign-in is missing.
+  Future<List<AccountUse>> missingUses(EmailAccount a) async => [
+    if (a.provider != EmailProvider.imap)
+      for (final u in AccountUse.values)
+        if (!await allows(a, u)) u,
+  ];
+
+  /// The accounts that can be used for `use`.
+  Future<List<EmailAccount>> usableFor(AccountUse use) async => [
+    for (final a in await list())
+      if (await allows(a, use)) a,
+  ];
+
+  /// The account to use for `use`: the one asked for, or else the first
+  /// that can be used for it. Exactly one of the two is null: the account,
+  /// or why there's none, for the editor to show.
+  Future<(EmailAccount?, String?)> pick(AccountUse use, String? id) async {
+    final all = await list();
+    final online = [
+      for (final a in all)
+        if (a.provider != EmailProvider.imap) a,
+    ];
+    if (online.isEmpty) {
+      return (null, 'Connect a Google or Microsoft account in Settings.');
+    }
+    if (id != null && id.isNotEmpty) {
+      final a = await find(id);
+      if (a == null) return (null, "That account isn't connected.");
+      if (a.provider == EmailProvider.imap) {
+        return (null, '${a.address} has no ${use.label} Micnote can use.');
+      }
+      return await allows(a, use)
+          ? (a, null)
+          : (
+              null,
+              'Reconnect ${a.address} in Settings to allow its ${use.label}.',
+            );
+    }
+    for (final a in online) {
+      if (await allows(a, use)) return (a, null);
+    }
+    return (
+      null,
+      'Reconnect ${online.first.address} in Settings to allow its '
+          '${use.label}.',
+    );
   }
 
   /// IMAP/SMTP: the app password.

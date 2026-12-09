@@ -59,8 +59,9 @@ Exception httpFailure(String service, int status, String body) {
       : ServiceRefused('$service refused it: $why');
 }
 
-/// Calls an API with the account's token, renewing it once on a 401.
-Future<http.Response> _authorized(
+/// Calls an API with the account's token, renewing it once on a 401; every
+/// failure to reach it is retryable. Calendar and tasks use it too.
+Future<http.Response> authorized(
   EmailAccounts accounts,
   EmailAccount a,
   Future<http.Response> Function(String token) call,
@@ -112,7 +113,7 @@ class GmailSender implements MailSender {
           ),
         )
         .replaceAll('=', '');
-    final r = await _authorized(
+    final r = await authorized(
       accounts,
       a,
       (token) => client
@@ -187,7 +188,7 @@ class GraphSender implements MailSender {
       },
       'saveToSentItems': true,
     });
-    final r = await _authorized(
+    final r = await authorized(
       accounts,
       a,
       (token) => client

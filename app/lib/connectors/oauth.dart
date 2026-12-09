@@ -48,7 +48,8 @@ class OAuthProvider {
     'MICNOTE_MICROSOFT_CLIENT_ID',
   );
 
-  /// Gmail: sending and reading contacts only (no reading mail).
+  /// Gmail: sending and reading contacts only (no reading mail); the
+  /// calendar's events and free/busy, and tasks (stage 4 PR 6).
   static OAuthProvider? google({String id = _googleId, String? secret}) =>
       id.isEmpty
       ? null
@@ -66,6 +67,8 @@ class OAuthProvider {
             'email',
             'https://www.googleapis.com/auth/gmail.send',
             'https://www.googleapis.com/auth/contacts.readonly',
+            ...googleCalendarScopes,
+            ...googleTasksScopes,
           ],
           // A refresh token, and the consent screen each time it's connected.
           extraParams: const {'access_type': 'offline', 'prompt': 'consent'},
@@ -90,9 +93,29 @@ class OAuthProvider {
             'offline_access',
             'Mail.Send',
             'Contacts.Read',
+            ...microsoftCalendarScopes,
+            ...microsoftTasksScopes,
           ],
         );
+
+  static const googleCalendarScopes = [
+    'https://www.googleapis.com/auth/calendar.events',
+    'https://www.googleapis.com/auth/calendar.freebusy',
+  ];
+  static const googleTasksScopes = ['https://www.googleapis.com/auth/tasks'];
+  static const microsoftCalendarScopes = ['Calendars.ReadWrite'];
+  static const microsoftTasksScopes = ['Tasks.ReadWrite'];
 }
+
+/// Whether a token's granted scopes include `scope`. Google names its scopes
+/// by URL; Microsoft may put its resource in front
+/// ("https://graph.microsoft.com/Calendars.ReadWrite"), and compares
+/// without case.
+bool hasScope(Set<String> granted, String scope) => granted.any((g) {
+  final a = g.toLowerCase();
+  final b = scope.toLowerCase();
+  return a == b || a.endsWith('/$b');
+});
 
 class OAuthTokens {
   const OAuthTokens({
@@ -100,13 +123,23 @@ class OAuthTokens {
     required this.expiresAt,
     this.refresh,
     this.idClaims = const {},
+    this.scopes,
   });
 
   factory OAuthTokens.fromJson(Map<String, Object?> j) => OAuthTokens(
     access: j['access'] as String,
     refresh: j['refresh'] as String?,
     expiresAt: DateTime.fromMillisecondsSinceEpoch(j['expires_at'] as int),
+    scopes: scopesFrom(j['scope']),
   );
+
+  /// A token response's "scope" (space-separated); null if absent.
+  static Set<String>? scopesFrom(Object? scope) => scope is String
+      ? {
+          for (final s in scope.split(' '))
+            if (s.isNotEmpty) s,
+        }
+      : null;
 
   final String access;
   final String? refresh;
@@ -115,10 +148,16 @@ class OAuthTokens {
   /// The ID token's claims (email, name), when the provider sent one.
   final Map<String, Object?> idClaims;
 
+  /// What the user allowed: someone can untick a permission on Google's
+  /// consent screen. Null when the provider didn't say (tokens saved before
+  /// this was kept), which is taken as allowing only what email needs.
+  final Set<String>? scopes;
+
   Map<String, Object?> toJson() => {
     'access': access,
     'refresh': refresh,
     'expires_at': expiresAt.millisecondsSinceEpoch,
+    if (scopes case final s?) 'scope': s.join(' '),
   };
 
   /// Expired, or about to be.
@@ -257,6 +296,7 @@ class OAuthClient {
       refresh: fresh.refresh ?? refresh,
       expiresAt: fresh.expiresAt,
       idClaims: fresh.idClaims,
+      scopes: fresh.scopes ?? t.scopes,
     );
   }
 
@@ -310,6 +350,7 @@ class OAuthClient {
       refresh: body['refresh_token'] as String?,
       expiresAt: _now().add(Duration(seconds: seconds is int ? seconds : 3600)),
       idClaims: _claims(body['id_token']),
+      scopes: OAuthTokens.scopesFrom(body['scope']),
     );
   }
 

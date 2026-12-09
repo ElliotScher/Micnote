@@ -258,6 +258,11 @@ TEST_F(StoreTest, CloudRevisions) {
   const st::StoredItem &failed = items[2];
   EXPECT_EQ(st::GetItem(db, failed.id).value().value_or(st::StoredItem{}).said, "file an issue");
   EXPECT_FALSE(st::GetItem(db, 999)->has_value());
+  // What was looked up for it can be replaced.
+  EXPECT_TRUE(st::SetItemContext(db, failed.id, R"({"pr":{"number":2}})").value());
+  EXPECT_EQ(st::GetItem(db, failed.id).value().value_or(st::StoredItem{}).context_json,
+            R"({"pr":{"number":2}})");
+  EXPECT_FALSE(st::SetItemContext(db, 999, "{}").value());
 
   // A second revision of the existing draft...
   const auto a =

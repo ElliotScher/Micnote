@@ -9,9 +9,14 @@ import 'connector.dart';
 import 'registry.dart';
 import 'runner.dart';
 
-/// The connectors: email now; GitHub with stage 4 PR 5.
+/// The connectors: email, GitHub, calendar and tasks.
 final connectorsProvider = FutureProvider<List<Connector>>(
-  (ref) async => [await ref.watch(emailConnectorProvider.future)],
+  (ref) async => [
+    await ref.watch(emailConnectorProvider.future),
+    await ref.watch(githubConnectorProvider.future),
+    await ref.watch(calendarConnectorProvider.future),
+    await ref.watch(tasksConnectorProvider.future),
+  ],
 );
 
 /// The registry, attached to the core: registered, and answering lookups.

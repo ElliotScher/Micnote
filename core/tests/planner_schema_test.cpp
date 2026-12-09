@@ -48,6 +48,12 @@ TEST(Schemas, BuiltinActions) {
   EXPECT_EQ(email->context_fetchers,
             (std::vector<std::string>{"contacts.lookup", "email.accounts"}));
   EXPECT_EQ(reg.Find("email", "delete_everything"), nullptr);
+  // Calendar and tasks use the email accounts' Google or Microsoft sign-in
+  // (stage 4 PR 6), so the planner is told which accounts there are.
+  EXPECT_EQ(reg.Find("calendar", "create_event")->context_fetchers,
+            (std::vector<std::string>{"contacts.lookup", "calendar.free_busy", "email.accounts"}));
+  EXPECT_EQ(reg.Find("tasks", "create_reminder")->context_fetchers,
+            (std::vector<std::string>{"email.accounts"}));
 }
 
 json Definition(const std::string &connector = "c", int version = 1) {
@@ -260,6 +266,18 @@ TEST(Drafts, GoodOnesPass) {
       Errors(Draft("github", "comment", {{"repo", "a/b"}, {"number", 1}, {"body_markdown", "x"}})),
       "");
   EXPECT_EQ(Errors(Draft("tasks", "create_reminder", {{"title", "Milk"}})), "");
+  EXPECT_EQ(With(Event(), "/account_id", "me@example.com"), "");
+  EXPECT_EQ(Errors(Draft("tasks", "create_reminder",
+                         {{"title", "Milk"}, {"account_id", "me@example.com"}})),
+            "");
+}
+
+TEST(Drafts, Milestone) {
+  const json issue =
+      Draft("github", "create_issue", {{"repo", "a/b"}, {"title", "T"}, {"body_markdown", ""}});
+  EXPECT_EQ(With(issue, "/milestone", 3), "");
+  EXPECT_EQ(With(issue, "/milestone", 0), "/milestone:range");
+  EXPECT_NE(With(issue, "/milestone", "v1"), "");
 }
 
 TEST(Drafts, Attachments) {

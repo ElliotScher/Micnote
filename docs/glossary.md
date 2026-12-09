@@ -186,6 +186,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Framing:** marking where each message starts and ends in a continuous stream of bytes. *In Micnote:* every message is sent as its length followed by its content (see *varint*).
 
+**Free/busy:** the times your calendar shows you as busy, without what the events are. *In Micnote:* when it drafts a calendar event, the planner is told when you're busy over the next two weeks (the `calendar.free_busy` lookup), so it doesn't suggest a time that clashes.
+
 **FTS5 (full-text search):** SQLite's built-in search engine for text. *In Micnote:* makes transcripts searchable.
 
 **Fuel gauge:** a circuit that estimates how much charge is left in a battery.
@@ -340,6 +342,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Pseudo-terminal:** a pair of connected virtual serial ports inside the operating system. *In Micnote:* tests use one to stand in for the puck's USB cable.
 
+**Pull request (PR):** on GitHub, a proposed change to a repository, shown as a *diff*, that others review before it's merged. A *review* is the reviewer's verdict (comment, approve or request changes), a summary, and comments on particular lines.
+
 **Puck:** Micnote's recorder: a small round device, about 57 mm (2¼ in) across and 1 cm thick, that snaps magnetically onto a phone or works on its own.
 
 ## Q
@@ -349,6 +353,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 **QSPI:** see *flash memory*.
 
 ## R
+
+**Re-anchoring:** moving a review's line comments onto a newer version of a pull request, when more changes were added after the review was drafted. *In Micnote:* each comment follows the text of its line to the same line in the new version, nearest to where it was; a comment whose line is gone is listed for you to move or delete.
 
 **Real-time factor (RTF):** how long transcription takes compared with the audio's length. An RTF of 0.1 means an hour of audio takes 6 minutes.
 
@@ -372,6 +378,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Schema:** a precise description of the structure of some data. See *JSON Schema* and *nanopb*.
 
+**Scope (OAuth):** one permission an app asks for when you sign in with *OAuth*, such as "send email" or "see and edit calendar events". You can see each one on the sign-in screen, and on Google's you can untick some. *In Micnote:* a Google or Microsoft account's sign-in asks for email, contacts, calendar and tasks. The app keeps the list of what you allowed and uses an account only for what it allows. An account connected before calendar and tasks were added has to be connected again (Settings shows **Reconnect** beside it).
+
 **SDK:** see *NCS*.
 
 **Send window:** a short wait (10 s for email) between confirming and really doing it, with an Undo button. *In Micnote:* if the app closes during the wait, nothing is sent; the action goes back to waiting for you.
@@ -391,6 +399,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 **STRIDE:** a checklist for thinking about security threats: **S**poofing (pretending to be someone), **T**ampering (changing data), **R**epudiation (denying you did something), **I**nformation disclosure (leaks), **D**enial of service (stopping it working), **E**levation of privilege (gaining powers you shouldn't have).
 
 **Structured outputs:** a Claude API feature that makes the model's answer follow a given *JSON Schema*, much as a *grammar* does for the local model. *In Micnote:* Claude's drafts can only have the shape of the action they're for.
+
+**Suggested change:** a GitHub review comment that proposes new text for a line, which the pull request's author can accept with one click. *In Micnote:* "Suggest a change" on a comment fills in the line as it is, for you to edit into what it should be.
 
 **SWD:** see *debug port*.
 

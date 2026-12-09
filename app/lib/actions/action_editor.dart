@@ -3,11 +3,13 @@
 // change when it closes. The connector's own editor if it has one (PRs 4-5);
 // until then, a plain field per parameter.
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:micnote_core/micnote_core.dart';
 
 import 'action.dart';
+import 'connector.dart';
 import 'providers.dart';
 
 /// Opens the editor; returns the action as last saved.
@@ -105,20 +107,27 @@ class _ActionEditorState extends State<ActionEditor> {
   Widget build(BuildContext context) {
     final connector = widget.tools.registry[_saved.connector];
     final custom = connector?.editor(_saved, _changed);
+    final screen = MediaQuery.sizeOf(context);
     return AlertDialog(
       title: Text('${_saved.connector} · ${_saved.type}'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child:
-              custom ??
-              PlainParamsEditor(
-                params: _params,
-                missing: _saved.missingFields,
-                onChanged: _changed,
+      content: custom is WideEditor
+          ? SizedBox(
+              width: math.min(1200, screen.width * 0.9),
+              height: math.min(720, screen.height * 0.7),
+              child: custom,
+            )
+          : SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child:
+                    custom ??
+                    PlainParamsEditor(
+                      params: _params,
+                      missing: _saved.missingFields,
+                      onChanged: _changed,
+                    ),
               ),
-        ),
-      ),
+            ),
       actions: [
         for (final (label, instruction) in const [
           ('Shorter', 'Make it shorter.'),

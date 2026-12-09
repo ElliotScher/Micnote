@@ -199,6 +199,9 @@ DbResult<std::vector<StoredItem>> ListItems(Db &db, std::int64_t recording);
 DbResult<std::vector<StoredAction>> ListActions(Db &db, std::optional<std::int64_t> recording);
 DbResult<std::optional<StoredAction>> GetAction(Db &db, std::int64_t id);
 DbResult<std::optional<StoredItem>> GetItem(Db &db, std::int64_t id);
+// Replaces what the lookups returned for an item (stage 4 PR 5: a review
+// re-anchored on a pull request that moved). False if there's no such item.
+DbResult<bool> SetItemContext(Db &db, std::int64_t id, const std::string &context_json);
 // The current revision's payload of the item's action, if it has one.
 DbResult<std::optional<std::string>> CurrentDraft(Db &db, std::int64_t item);
 // A new draft for an item: the next revision of its action, or revision 1 of

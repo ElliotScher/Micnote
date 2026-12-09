@@ -1,6 +1,8 @@
 // Email accounts in Settings (stage 4 §4.5): connect Gmail or Outlook (the
 // browser opens once, to sign in), add any other by IMAP/SMTP with an app
-// password, give each a name and a signature, or remove it.
+// password, give each a name and a signature, or remove it. A Gmail or
+// Outlook account's sign-in is also its calendar's and tasks' (stage 4
+// PR 6): one that doesn't allow them yet says so, with Reconnect.
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -15,6 +17,17 @@ final emailAccountListProvider = FutureProvider<List<EmailAccount>>((
 ) async {
   final accounts = await ref.watch(emailAccountsProvider.future);
   return accounts.list();
+});
+
+/// What each Gmail or Outlook account's sign-in doesn't allow yet, by id.
+final missingUsesProvider = FutureProvider<Map<String, List<AccountUse>>>((
+  ref,
+) async {
+  final accounts = await ref.watch(emailAccountsProvider.future);
+  return {
+    for (final a in await ref.watch(emailAccountListProvider.future))
+      a.id: await accounts.missingUses(a),
+  };
 });
 
 class EmailAccountsSection extends ConsumerWidget {
@@ -46,6 +59,29 @@ class EmailAccountsSection extends ConsumerWidget {
     }
   }
 
+  Future<void> _reconnect(
+    BuildContext context,
+    WidgetRef ref,
+    EmailAccount a,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final accounts = await ref.read(emailAccountsProvider.future);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Sign in as ${a.address} in your browser…')),
+      );
+      await accounts.reconnect(a, openBrowser);
+      ref.invalidate(missingUsesProvider);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Reconnected ${a.address}')));
+    } on Object catch (e) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ids = ref.watch(oauthProvidersProvider);
@@ -61,31 +97,13 @@ class EmailAccountsSection extends ConsumerWidget {
               : Column(
                   children: [
                     for (final a in accounts)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.alternate_email),
-                        title: Text(a.label.isEmpty ? a.address : a.label),
-                        subtitle: Text('${a.address} · ${a.provider.name}'),
-                        trailing: Wrap(
-                          children: [
-                            IconButton(
-                              tooltip: 'Edit ${a.address}',
-                              icon: const Icon(Icons.edit_outlined),
-                              onPressed: () => _edit(context, ref, a),
-                            ),
-                            IconButton(
-                              tooltip: 'Remove ${a.address}',
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () async {
-                                final accounts = await ref.read(
-                                  emailAccountsProvider.future,
-                                );
-                                await accounts.remove(a.id);
-                                ref.invalidate(emailAccountListProvider);
-                              },
-                            ),
-                          ],
-                        ),
+                      Consumer(
+                        builder: (context, ref, _) {
+                          final missing =
+                              ref.watch(missingUsesProvider).value?[a.id] ??
+                              const <AccountUse>[];
+                          return _row(context, ref, a, missing);
+                        },
                       ),
                   ],
                 ),
@@ -129,6 +147,48 @@ class EmailAccountsSection extends ConsumerWidget {
       ],
     );
   }
+
+  Widget _row(
+    BuildContext context,
+    WidgetRef ref,
+    EmailAccount a,
+    List<AccountUse> missing,
+  ) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: const Icon(Icons.alternate_email),
+    title: Text(a.label.isEmpty ? a.address : a.label),
+    subtitle: Text(
+      [
+        '${a.address} · ${a.provider.name}',
+        if (missing.isNotEmpty)
+          'Reconnect to allow its ${[for (final u in missing) u.label].join(' and ')}',
+      ].join('\n'),
+    ),
+    trailing: Wrap(
+      children: [
+        if (missing.isNotEmpty)
+          IconButton(
+            tooltip: 'Reconnect ${a.address}',
+            icon: const Icon(Icons.sync_lock),
+            onPressed: () => _reconnect(context, ref, a),
+          ),
+        IconButton(
+          tooltip: 'Edit ${a.address}',
+          icon: const Icon(Icons.edit_outlined),
+          onPressed: () => _edit(context, ref, a),
+        ),
+        IconButton(
+          tooltip: 'Remove ${a.address}',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: () async {
+            final accounts = await ref.read(emailAccountsProvider.future);
+            await accounts.remove(a.id);
+            ref.invalidate(emailAccountListProvider);
+          },
+        ),
+      ],
+    ),
+  );
 
   Future<void> _edit(
     BuildContext context,

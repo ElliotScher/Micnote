@@ -433,6 +433,12 @@ std::expected<json, ApiError> ActionWithRun(store::Db &db, const store::StoredAc
   return out;
 }
 
+// What the lookups returned for an item ({} if it isn't an object).
+json ItemContext(const store::StoredItem &i) {
+  json c = json::parse(i.context_json, nullptr, false);
+  return c.is_object() ? c : json::object();
+}
+
 std::expected<json, ApiError> ItemsList(Context & /*ctx*/, store::Db &db, const json &p) {
   const auto rec = IntParam(p, "recording");
   if (!rec) {
@@ -451,9 +457,37 @@ std::expected<json, ApiError> ItemsList(Context & /*ctx*/, store::Db &db, const 
                    {"said", i.said},
                    {"start_ms", i.start_ms},
                    {"end_ms", i.end_ms},
-                   {"intent", i.intent.empty() ? json(nullptr) : json(i.intent)}});
+                   {"intent", i.intent.empty() ? json(nullptr) : json(i.intent)},
+                   {"context", ItemContext(i)}});
   }
   return json{{"items", out}};
+}
+
+// items.set_context@1 {item, pr}: replaces the pull request looked up for an
+// item (stage 4 PR 5). A review re-anchored on a pull request that moved is
+// checked at confirm against the diff it's now on.
+std::expected<json, ApiError> ItemsSetContext(Context & /*ctx*/, store::Db &db, const json &p) {
+  const auto id = IntParam(p, "item");
+  if (!id) {
+    return std::unexpected(id.error());
+  }
+  const auto pr = p.find("pr");
+  if (pr == p.end() || !pr->is_object()) {
+    return std::unexpected(Invalid(R"(needs "pr", an object)"));
+  }
+  const auto item = store::GetItem(db, *id);
+  if (!item) {
+    return std::unexpected(FromDb(item.error()));
+  }
+  if (!item->has_value()) {
+    return std::unexpected(NotFound("no item " + std::to_string(*id)));
+  }
+  json context = ItemContext(**item);
+  context["pr"] = *pr;
+  if (const auto ok = store::SetItemContext(db, *id, context.dump()); !ok) {
+    return std::unexpected(FromDb(ok.error()));
+  }
+  return json{{"item", *id}, {"context", context}};
 }
 
 std::expected<json, ApiError> ActionsList(Context &ctx, store::Db &db, const json &p) {
@@ -823,6 +857,7 @@ const std::map<std::string, Handler, std::less<>> &Methods() {
       {"models.list@1", ModelsList},
       {"models.select@1", ModelsSelect},
       {"items.list@1", ItemsList},
+      {"items.set_context@1", ItemsSetContext},
       {"actions.list@1", ActionsList},
       {"actions.get@1", ActionsGet},
       {"actions.move@1", ActionsMove},

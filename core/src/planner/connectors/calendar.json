@@ -8,7 +8,8 @@
       "risk": "medium",
       "context_fetchers": [
         "contacts.lookup",
-        "calendar.free_busy"
+        "calendar.free_busy",
+        "email.accounts"
       ],
       "params_schema": {
         "type": "object",
@@ -19,6 +20,10 @@
           "end"
         ],
         "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "The account whose calendar it goes on; the default one if absent."
+          },
           "title": {
             "type": "string",
             "description": "One line."

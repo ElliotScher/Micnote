@@ -1934,12 +1934,10 @@ void main() {
     addTearDown(container.dispose);
     expect(container.read(githubDeviceFlowProvider), isNull);
     final connectors = await container.read(connectorsProvider.future);
-    expect([for (final c in connectors) c.id], [
-      'email',
-      'github',
-      'calendar',
-      'tasks',
-    ]);
+    expect(
+      [for (final c in connectors) c.id],
+      ['email', 'github', 'calendar', 'tasks'],
+    );
     gh.on('GET /user/repos', []);
     final github = connectors[1] as GitHubConnector;
     await github.repos();

@@ -28,7 +28,45 @@ void mn_link_init(struct mn_link *l, const struct mn_link_config *cfg, mn_link_s
     l->slot = -1;
     l->pair_key = PSA_KEY_ID_NULL;
     l->link_key = PSA_KEY_ID_NULL;
+    l->rx_key = PSA_KEY_ID_NULL;
+    l->tx_key = PSA_KEY_ID_NULL;
     mn_framer_init(&l->framer);
+}
+
+_Static_assert(MN_FRAME_TAG_SIZE == MN_SESSION_TAG_SIZE, "one tag size");
+
+static int check_tag(void *ctx, const uint8_t *frame, size_t len,
+                     const uint8_t tag[MN_FRAME_TAG_SIZE])
+{
+    struct mn_link *l = ctx;
+
+    return mn_frame_tag_verify(l->rx_key, l->rx_count++, frame, len, tag);
+}
+
+/* Ends the sealed session, if there is one: its keys go. */
+static void end_session(struct mn_link *l)
+{
+    psa_destroy_key(l->rx_key);
+    psa_destroy_key(l->tx_key);
+    l->rx_key = PSA_KEY_ID_NULL;
+    l->tx_key = PSA_KEY_ID_NULL;
+    l->sealed = false;
+    l->rx_count = 0;
+    l->tx_count = 0;
+    mn_framer_require_tags(&l->framer, NULL, NULL);
+}
+
+/* The frame that started the session went out unsealed; everything after
+ * it is sealed. A failure drops the link (the caller sees -EIO). */
+static int start_session(struct mn_link *l, psa_key_id_t link_key)
+{
+    if (mn_session_keys(link_key, l->n_h, l->n_d, &l->rx_key, &l->tx_key) != 0) {
+        l->state = MN_LINK_NONE;
+        return -EIO;
+    }
+    l->sealed = true;
+    mn_framer_require_tags(&l->framer, check_tag, l);
+    return 0;
 }
 
 static bool pairing_open(const struct mn_link *l)
@@ -54,6 +92,7 @@ static void end_pairing(struct mn_link *l)
 void mn_link_close(struct mn_link *l)
 {
     end_pairing(l);
+    end_session(l);
     l->state = MN_LINK_NONE;
 }
 
@@ -73,7 +112,16 @@ static int send_tx(struct mn_link *l)
     if (n < 0) {  /* GCOVR_EXCL_BR_LINE */
         return n; /* GCOVR_EXCL_LINE */
     }
-    return l->send(tx_buf, (size_t)n, l->send_ctx);
+    size_t len = (size_t)n;
+
+    if (l->sealed) {
+        /* tx_buf has room for the tag after the largest frame. */
+        if (mn_frame_tag(l->tx_key, l->tx_count++, tx_buf, len, &tx_buf[len]) != 0) {
+            return -EIO;
+        }
+        len += MN_FRAME_TAG_SIZE;
+    }
+    return l->send(tx_buf, len, l->send_ctx);
 }
 
 static int send_error(struct mn_link *l, uint32_t req_id, micnote_v1_ErrorCode code)
@@ -96,8 +144,10 @@ static micnote_v1_ErrorCode storage_error(int err)
 
 static int on_hello(struct mn_link *l, const micnote_v1_Hello *hello)
 {
-    /* A Hello starts the link over, whatever state it was in. */
+    /* A Hello starts the link over, whatever state it was in. It's never
+     * sealed, so it ends a sealed session too, and HelloAck goes out plain. */
     end_pairing(l);
+    end_session(l);
     l->state = MN_LINK_NONE;
     if (hello->proto_version != 1) {
         return send_error(l, rx.req_id, micnote_v1_ErrorCode_ERROR_CODE_PROTO_VERSION);
@@ -141,7 +191,9 @@ static int on_auth(struct mn_link *l, const micnote_v1_Auth *auth)
         return send_error(l, rx.req_id, micnote_v1_ErrorCode_ERROR_CODE_UNPAIRED);
     }
     l->state = MN_LINK_SESSION;
-    return send_ok(l, rx.req_id);
+    const int sent = send_ok(l, rx.req_id);
+
+    return sent < 0 ? sent : start_session(l, mn_hosts_link_key(l->slot));
 }
 
 static int on_pair_begin(struct mn_link *l, const micnote_v1_PairBegin *req)
@@ -241,7 +293,10 @@ int mn_link_pair_press(struct mn_link *l)
     l->slot = slot;
     l->state = MN_LINK_SESSION;
     response(req_id, micnote_v1_Frame_pair_done_tag)->body.pair_done.host_slot = (uint32_t)slot;
-    return send_tx(l);
+    const int sent = send_tx(l);
+
+    /* n_d is still the PairChallenge nonce, as the host's link key used. */
+    return sent < 0 ? sent : start_session(l, mn_hosts_link_key(slot));
 }
 
 int mn_link_pair_cancel(struct mn_link *l)

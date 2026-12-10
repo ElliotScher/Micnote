@@ -1,0 +1,1 @@
+{"connector": "github", "type": "comment", "schema_version": 1, "params": {"repo": "ElliotScher/Micnote", "number": 12, "body_markdown": "Looks good to me."}, "rationale": "Said in the memo.", "confidence": 0.9, "missing_fields": []}

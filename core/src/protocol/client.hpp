@@ -66,6 +66,7 @@ class Client {
   explicit Client(transport::Transport &link,
                   std::chrono::milliseconds timeout = std::chrono::seconds(5));
 
+  // Starts the link over, ending a sealed session if there was one.
   Result<micnote_v1_HelloAck> Hello(std::span<const std::byte, 8> host_id,
                                     std::span<const std::byte, 16> host_nonce);
   // Proves this host holds the link key (protocol section 3).
@@ -88,6 +89,12 @@ class Client {
   Result<std::vector<micnote_v1_HostInfo>> ListHosts();
   Result<void> Unpair(std::span<const std::byte, 8> host_id);
 
+  // The session has started (Ok to Auth, or PairDone): every frame from now
+  // on, both ways, is sealed with keys from the link key and this link's
+  // nonces (crypto::DeriveSessionKeys). A wrong tag is a kFraming error.
+  void StartSession(const crypto::LinkKey &link_key, const crypto::Nonce &n_h,
+                    const crypto::Nonce &n_d);
+
   // The latest DeviceStatus the puck sent unsolicited (req_id 0), if any.
   [[nodiscard]] const std::optional<micnote_v1_DeviceStatus> &last_status() const {
     return last_status_;
@@ -107,6 +114,7 @@ class Client {
   transport::Transport *link_;  // never null; a pointer so Client stays assignable
   std::chrono::milliseconds timeout_;
   FrameDecoder decoder_;
+  std::optional<FrameMac> tx_;
   std::uint32_t next_req_id_ = 1;
   std::optional<micnote_v1_DeviceStatus> last_status_;
 };

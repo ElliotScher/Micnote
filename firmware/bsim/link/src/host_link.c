@@ -18,6 +18,7 @@
 #include "babblekit/testcase.h"
 #include "ble.h"
 #include "framing.h"
+#include "pairing.h"
 #include "roles.h"
 
 /* ---- connect ------------------------------------------------------------- */
@@ -210,6 +211,37 @@ static struct bt_conn *stream_conn;
 static uint32_t next_req_id = 1;
 static uint32_t last_req_id;
 
+/* The sealed session, as a real host keeps it. */
+static struct {
+    bool on;
+    psa_key_id_t tx;
+    psa_key_id_t rx;
+    uint64_t tx_count;
+    uint64_t rx_count;
+} hs;
+
+static int check_tag(void *ctx, const uint8_t *frame, size_t len,
+                     const uint8_t tag[MN_FRAME_TAG_SIZE])
+{
+    ARG_UNUSED(ctx);
+    return mn_frame_tag_verify(hs.rx, hs.rx_count++, frame, len, tag);
+}
+
+static void end_session(void)
+{
+    psa_destroy_key(hs.tx);
+    psa_destroy_key(hs.rx);
+    memset(&hs, 0, sizeof(hs));
+    mn_framer_require_tags(&framer, NULL, NULL);
+}
+
+void hl_start_session(psa_key_id_t link_key, const uint8_t n_h[16], const uint8_t n_d[16])
+{
+    TEST_ASSERT(mn_session_keys(link_key, n_h, n_d, &hs.tx, &hs.rx) == 0, "session keys");
+    hs.on = true;
+    mn_framer_require_tags(&framer, check_tag, NULL);
+}
+
 static void rx_bytes(const uint8_t *data, size_t len)
 {
     k_spinlock_key_t key = k_spin_lock(&rx_lock);
@@ -318,6 +350,7 @@ int hl_open(struct bt_conn *conn, enum hl_transport t, uint16_t psm)
     rx_total = 0;
     k_spin_unlock(&rx_lock, key);
     mn_framer_init(&framer);
+    end_session();
     mode = t;
     stream_conn = conn;
 
@@ -445,9 +478,15 @@ int hl_call(micnote_v1_Frame *req, micnote_v1_Frame *resp, uint32_t timeout_ms)
 
     req->req_id = next_req_id++;
     last_req_id = req->req_id;
-    const int n = mn_frame_encode(req, wire, sizeof(wire));
+    int n = mn_frame_encode(req, wire, sizeof(wire));
 
     TEST_ASSERT(n > 0, "encode: %d", n);
+    if (req->which_body == micnote_v1_Frame_hello_tag) {
+        end_session(); /* Hello is never sealed: it starts over */
+    } else if (hs.on) {
+        TEST_ASSERT(mn_frame_tag(hs.tx, hs.tx_count++, wire, (size_t)n, &wire[n]) == 0, "tag");
+        n += MN_FRAME_TAG_SIZE;
+    }
     const int err = send_bytes(wire, (size_t)n);
 
     if (err != 0) {

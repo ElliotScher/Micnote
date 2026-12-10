@@ -1,0 +1,1 @@
+{"connector": "email", "type": "send_email", "schema_version": 1, "params": {"to": ["jeff@example.com"], "cc": ["maria@example.com"], "subject": "Budget review moved", "body_markdown": "Hi Jeff,\n\nThe review is now on **Thursday**."}, "rationale": "Said in the memo.", "confidence": 0.9, "missing_fields": []}

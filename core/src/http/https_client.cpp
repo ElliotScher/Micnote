@@ -95,8 +95,31 @@ CurlClient::CurlClient() {
   std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
+namespace {
+
+// https anywhere; plain http only to this computer (127.0.0.1), where the
+// tests' local servers are (security review F-4). Checked before any connection, so a
+// future address mistyped as http:// fails instead of going out in clear.
+bool Allowed(std::string_view url) {
+  if (url.starts_with("https://")) {
+    return true;
+  }
+  constexpr std::string_view kHttp = "http://";
+  if (!url.starts_with(kHttp)) {
+    return false;
+  }
+  const std::string_view rest = url.substr(kHttp.size());
+  const std::string_view host = rest.substr(0, rest.find_first_of(":/?#"));
+  return host == "127.0.0.1";
+}
+
+}  // namespace
+
 std::expected<Response, Error> CurlClient::Post(const Request &request,
                                                 const std::function<bool()> &keep_going) {
+  if (!Allowed(request.url)) {
+    return std::unexpected(Error::kTls);
+  }
   const std::unique_ptr<CURL, EasyDeleter> curl(curl_easy_init());
   // GCOVR_EXCL_START: libcurl fails these only when it can't allocate,
   // which a test can't arrange (and the next two likewise).
@@ -131,7 +154,7 @@ std::expected<Response, Error> CurlClient::Post(const Request &request,
   t.keep_going = &keep_going;
   CURL *c = curl.get();
   curl_easy_setopt(c, CURLOPT_URL, request.url.c_str());
-  curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
+  curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");  // see Allowed()
   curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
   curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   if (request.method == "GET") {

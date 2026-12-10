@@ -74,6 +74,7 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "MICNOTE_SANITIZERS": "address;undefined",
         "MICNOTE_FUZZ": "ON",
+        "MICNOTE_CLOUD": "ON",
         "MICNOTE_BUILD_TESTS": "OFF",
         "MICNOTE_BUILD_CLI": "OFF"
       }

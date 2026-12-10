@@ -1,11 +1,14 @@
 // Which AI models this device uses, and whether they're here yet
-// (models.list@1). Downloading them in the app comes with stage 5b; until
-// then this says where each file goes.
+// (models.list@1), with a button to download each one that isn't
+// (model_download.dart: resumed if it stopped, checked against the
+// manifest's SHA-256 before the core can use it). The address can still be
+// copied, for downloading it some other way into the folder shown.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/providers.dart';
+import 'model_downloads.dart';
 
 class ModelsSection extends ConsumerWidget {
   const ModelsSection({super.key});
@@ -58,15 +61,17 @@ class ModelsSection extends ConsumerWidget {
   }
 }
 
-class _ModelTile extends StatelessWidget {
+class _ModelTile extends ConsumerWidget {
   const _ModelTile({required this.job, required this.model, required this.dir});
 
   final String job;
   final Map<String, Object?>? model;
   final String dir;
 
+  static String _mb(int bytes) => '${(bytes / 1e6).round()} MB';
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final m = model;
     if (m == null) {
       return ListTile(
@@ -79,22 +84,66 @@ class _ModelTile extends StatelessWidget {
       );
     }
     final present = m['state'] == 'present';
-    final mb = ((m['bytes'] as int) / 1e6).round();
+    final id = m['id'] as String;
+    final bytes = m['bytes'] as int;
+    final download = ref.watch(modelDownloadsProvider)[id];
+    final downloads = ref.read(modelDownloadsProvider.notifier);
+    final about = '$id, ${_mb(bytes)}, ${m['license']} licence';
+    if (download != null && download.running) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.downloading),
+        title: Text(job),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('$about: ${_mb(download.have)} of ${_mb(bytes)}'),
+            const SizedBox(height: 4),
+            LinearProgressIndicator(
+              value: download.total == 0
+                  ? null
+                  : download.have / download.total,
+              semanticsLabel: 'Downloading $id',
+            ),
+          ],
+        ),
+        trailing: TextButton(
+          onPressed: () => downloads.cancel(id),
+          child: const Text('Cancel'),
+        ),
+      );
+    }
+    final why = download?.error;
     return ListTile(
       contentPadding: EdgeInsets.zero,
       leading: Icon(present ? Icons.check_circle : Icons.download_outlined),
       title: Text(job),
       subtitle: Text(
-        '${m['id']}, $mb MB, ${m['license']} licence: '
-        '${present ? 'downloaded' : 'not downloaded yet'}',
+        '$about: ${present ? 'downloaded' : 'not downloaded yet'}'
+        '${why == null ? '' : '. Not downloaded: $why'}',
       ),
       trailing: present
           ? null
-          : IconButton(
-              tooltip: 'Copy its download address',
-              icon: const Icon(Icons.link),
-              onPressed: () =>
-                  Clipboard.setData(ClipboardData(text: m['url'] as String)),
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Copy its download address',
+                  icon: const Icon(Icons.link),
+                  onPressed: () => Clipboard.setData(
+                    ClipboardData(text: m['url'] as String),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Use a copy you already have',
+                  icon: const Icon(Icons.folder_open),
+                  onPressed: () => downloads.copyFrom(m, dir),
+                ),
+                FilledButton.tonal(
+                  onPressed: () => downloads.start(m, dir),
+                  child: Text(why == null ? 'Download' : 'Try again'),
+                ),
+              ],
             ),
     );
   }

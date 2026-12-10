@@ -528,3 +528,66 @@ psa_status_t __wrap_psa_mac_verify(mbedtls_svc_key_id_t key, psa_algorithm_t alg
     }
     return __real_psa_mac_verify(key, alg, input, input_length, mac, mac_length);
 }
+
+psa_status_t __real_psa_mac_sign_setup(psa_mac_operation_t *operation, mbedtls_svc_key_id_t key,
+                                       psa_algorithm_t alg);
+psa_status_t __wrap_psa_mac_sign_setup(psa_mac_operation_t *operation, mbedtls_svc_key_id_t key,
+                                       psa_algorithm_t alg);
+
+psa_status_t __wrap_psa_mac_sign_setup(psa_mac_operation_t *operation, mbedtls_svc_key_id_t key,
+                                       psa_algorithm_t alg)
+{
+    int status;
+    size_t len;
+    const enum mn_fault_kind kind = mn_fault_take("psa_mac_sign_setup", &status, &len);
+
+    if (kind == MN_FAULT_STATUS || kind == MN_FAULT_SKIP) {
+        return (psa_status_t)status;
+    }
+    return __real_psa_mac_sign_setup(operation, key, alg);
+}
+
+psa_status_t __real_psa_mac_update(psa_mac_operation_t *operation, const uint8_t *input,
+                                   size_t input_length);
+psa_status_t __wrap_psa_mac_update(psa_mac_operation_t *operation, const uint8_t *input,
+                                   size_t input_length);
+
+psa_status_t __wrap_psa_mac_update(psa_mac_operation_t *operation, const uint8_t *input,
+                                   size_t input_length)
+{
+    int status;
+    size_t len;
+    const enum mn_fault_kind kind = mn_fault_take("psa_mac_update", &status, &len);
+
+    if (kind == MN_FAULT_STATUS || kind == MN_FAULT_SKIP) {
+        return (psa_status_t)status;
+    }
+    return __real_psa_mac_update(operation, input, input_length);
+}
+
+psa_status_t __real_psa_mac_sign_finish(psa_mac_operation_t *operation, uint8_t *mac,
+                                        size_t mac_size, size_t *mac_length);
+psa_status_t __wrap_psa_mac_sign_finish(psa_mac_operation_t *operation, uint8_t *mac,
+                                        size_t mac_size, size_t *mac_length);
+
+psa_status_t __wrap_psa_mac_sign_finish(psa_mac_operation_t *operation, uint8_t *mac,
+                                        size_t mac_size, size_t *mac_length)
+{
+    int status;
+    size_t len;
+    const enum mn_fault_kind kind = mn_fault_take("psa_mac_sign_finish", &status, &len);
+
+    if (kind == MN_FAULT_STATUS) {
+        return (psa_status_t)status;
+    }
+    if (kind == MN_FAULT_SKIP) {
+        *mac_length = (size_t)len;
+        return (psa_status_t)status;
+    }
+    const psa_status_t got = __real_psa_mac_sign_finish(operation, mac, mac_size, mac_length);
+
+    if (kind == MN_FAULT_LEN) {
+        *mac_length = (size_t)len;
+    }
+    return got;
+}

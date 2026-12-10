@@ -6,20 +6,32 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:http/http.dart' as http;
 import 'package:micnote/app.dart';
 import 'package:micnote/features/devices/devices_page.dart';
 import 'package:micnote/features/devices/pair_dialog.dart';
 import 'package:micnote/features/devices/usb_ports.dart';
 import 'package:micnote/features/inbox/player.dart';
+import 'package:micnote/features/settings/model_download.dart';
+import 'package:micnote/features/settings/model_downloads.dart';
 import 'package:micnote/features/settings/models_section.dart';
 import 'package:micnote/state/providers.dart';
 import 'package:micnote_core/micnote_core.dart';
 
-class FakeCore implements CoreClient {
-  FakeCore({this.onboarded = false});
+import 'a11y.dart';
 
-  bool onboarded;
+class FakeCore implements CoreClient {
+  FakeCore({bool onboarded = false}) {
+    this.onboarded = onboarded;
+  }
+
+  /// The core's settings (settings.get@1 / set@1).
+  final settings = <String, Object?>{};
+  bool get onboarded => settings['app.onboarded'] == true;
+  set onboarded(bool v) => settings['app.onboarded'] = v;
   final calls = <String>[];
   List<Map<String, Object?>> devices = [];
   final searches = <String>[];
@@ -74,9 +86,9 @@ class FakeCore implements CoreClient {
     calls.add(method);
     switch (method) {
       case 'settings.get@1':
-        return {'key': params['key'], 'value': onboarded};
+        return {'key': params['key'], 'value': settings[params['key']]};
       case 'settings.set@1':
-        onboarded = params['value'] == true;
+        settings[params['key'] as String] = params['value'];
         return {};
       case 'recordings.audio@1':
         await audioGate?.future;
@@ -189,6 +201,8 @@ class FakeCore implements CoreClient {
             },
             {
               'id': 'qwen',
+              'file': 'q.gguf',
+              'sha256': 'ab' * 32,
               'bytes': 3032000000,
               'license': 'Apache-2.0',
               'state': 'missing',
@@ -245,12 +259,22 @@ class FakeAudioOut implements AudioOut {
   Future<void> dispose() async => disposed = true;
 }
 
-Widget app(FakeCore core, {FakeAudioOut? audio}) => ProviderScope(
+// Not const: compiled together, the whole suite would otherwise build the
+// app as a compile-time constant, and its constructor would never count as
+// run (coverage).
+final _appKey = GlobalKey(debugLabel: 'app');
+
+Widget app(
+  FakeCore core, {
+  FakeAudioOut? audio,
+  List<Override> overrides = const [],
+}) => ProviderScope(
   overrides: [
     coreProvider.overrideWith((ref) async => core),
     audioOutProvider.overrideWithValue(() => audio ?? FakeAudioOut()),
+    ...overrides,
   ],
-  child: const MicnoteApp(),
+  child: MicnoteApp(key: _appKey),
 );
 
 void main() {
@@ -433,6 +457,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
     expect(find.textContaining('switched off'), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('libmicnote'), 200);
     expect(find.textContaining('libmicnote'), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -470,6 +495,7 @@ void main() {
         find.textContaining('Hold its button for 5 seconds'),
         findsOneWidget,
       );
+      await checkAccessibility(tester);
       await tester.tap(find.text('Pair'));
       await tester.pump(); // a spinner turns while it waits: never "settled"
       await tester.pump();
@@ -484,6 +510,7 @@ void main() {
       expect(find.text("Press the puck's button"), findsOneWidget);
       expect(find.text('red'), findsOneWidget);
       expect(find.text('mauve'), findsOneWidget, reason: 'unknown: grey');
+      await checkAccessibility(tester);
       core.emit({'type': 'job.done', 'job': 7});
       await tester.pumpAndSettle();
       expect(find.text('Paired'), findsOneWidget);
@@ -1144,4 +1171,130 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining("Couldn't list the models"), findsOneWidget);
   });
+
+  testWidgets('models: downloading one, cancelling, a failure, done', (
+    tester,
+  ) async {
+    final fake = _FakeDownloader();
+    final core = FakeCore(onboarded: true);
+    String? picked;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          coreProvider.overrideWith((ref) async => core),
+          modelDownloaderProvider.overrideWithValue((dir) {
+            fake.dir = dir;
+            return fake;
+          }),
+          modelFilePickerProvider.overrideWithValue(() async => picked),
+        ],
+        child: const MaterialApp(home: Scaffold(body: ModelsSection())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download'));
+    await tester.pump();
+    expect(fake.dir, '/models');
+    expect(fake.got?.id, 'qwen');
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    fake.progress!(0, 0); // size not known yet: a moving bar
+    await tester.pump();
+    fake.progress!(1000000000, 3032000000);
+    await tester.pump();
+    expect(find.textContaining('1000 MB of 3032 MB'), findsOneWidget);
+    // A second start while one runs does nothing.
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ModelsSection)),
+    );
+    await container.read(modelDownloadsProvider.notifier).start({
+      'id': 'qwen',
+      'file': 'q.gguf',
+      'url': 'u',
+      'sha256': 's',
+      'bytes': 1,
+    }, '/models');
+    expect(fake.starts, 1);
+
+    // Cancel: stops at the next piece; the tile offers Download again.
+    await tester.tap(find.text('Cancel'));
+    expect(fake.cancelled!(), isTrue);
+    fake.finish(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Download'), findsOneWidget);
+
+    // A failure is said, with Try again.
+    await tester.tap(find.text('Download'));
+    await tester.pump();
+    fake.fail(const DownloadError('the server answered 404; try again later'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Not downloaded: the server answered 404'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    expect(fake.cancelled!(), isFalse, reason: 'a new start clears a cancel');
+
+    // Done: the list is read again.
+    final lists = core.calls.where((c) => c == 'models.list@1').length;
+    fake.finish(true);
+    await tester.pumpAndSettle();
+    expect(core.calls.where((c) => c == 'models.list@1').length, lists + 1);
+    expect(find.text('Download'), findsOneWidget, reason: 'still missing here');
+
+    // A copy the user has: none picked, nothing happens; one picked, it's
+    // copied in, with the same progress.
+    await tester.tap(find.byTooltip('Use a copy you already have'));
+    await tester.pumpAndSettle();
+    expect(fake.starts, 3);
+    picked = '/elsewhere/q.gguf';
+    await tester.tap(find.byTooltip('Use a copy you already have'));
+    await tester.pump();
+    expect(fake.copied, '/elsewhere/q.gguf');
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    fake.finish(true);
+    await tester.pumpAndSettle();
+  });
+}
+
+class _FakeDownloader extends ModelDownloader {
+  _FakeDownloader()
+    : super(MockClient((_) async => http.Response('', 500)), '');
+
+  String? dir;
+  ModelFile? got;
+  int starts = 0;
+  void Function(int have, int total)? progress;
+  bool Function()? cancelled;
+  Completer<bool> _done = Completer();
+
+  void finish(bool done) => _done.complete(done);
+  void fail(Object e) => _done.completeError(e);
+
+  String? copied;
+
+  @override
+  Future<bool> copyFrom(
+    ModelFile m,
+    String path, {
+    void Function(int have, int total)? onProgress,
+    bool Function()? cancelled,
+  }) {
+    copied = path;
+    return download(m, onProgress: onProgress, cancelled: cancelled);
+  }
+
+  @override
+  Future<bool> download(
+    ModelFile m, {
+    void Function(int have, int total)? onProgress,
+    bool Function()? cancelled,
+  }) {
+    got = m;
+    starts++;
+    progress = onProgress;
+    this.cancelled = cancelled;
+    _done = Completer();
+    return _done.future;
+  }
 }

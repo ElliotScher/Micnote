@@ -121,6 +121,19 @@ TEST(Redact, TermsAndNames) {
   EXPECT_EQ(r.Redact("_acme acme_ éacme café-acme"), "_acme acme_ éacme café-[TERM_2]");
 }
 
+// Found by fuzz_redact: a term that spells a placeholder, or part of one,
+// mustn't replace it, or the original could never be restored.
+TEST(Redact, TermsLeavePlaceholdersAlone) {
+  RedactOptions o;
+  o.terms = {"EMAIL_1", "[PHONE_1]", "SECRET"};
+  Redactor r(o);
+  const std::string text = "mail jeff@example.com or call 555-123-4567 about EMAIL_1";
+  const std::string sent = r.Redact(text);
+  EXPECT_EQ(sent, "mail [EMAIL_1] or call [PHONE_1] about [TERM_1]");
+  EXPECT_EQ(r.Restore(sent), text);
+  EXPECT_EQ(r.Redact("key ghp_abcdefghijklmnop SECRET"), "key [SECRET] [TERM_2]");
+}
+
 TEST(Redact, BracketsCantForgePlaceholders) {
   Redactor r({});
   EXPECT_EQ(r.Redact("jeff@example.com"), "[EMAIL_1]");

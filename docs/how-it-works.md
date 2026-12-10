@@ -86,7 +86,7 @@ Then **the app does it itself**, talking directly to Gmail, Outlook, GitHub, you
 The [threat model](threat-model.md) lists every way someone might try to get at your data and what stops them. The main protections:
 
 - **On the puck:** recordings are encrypted with keys the puck itself can't use; it only runs software carrying Micnote's digital signature; its debug connector is locked in finished units; and it only announces itself over Bluetooth when it needs to, using an address that keeps changing so it can't be tracked.
-- **Between the puck and your devices:** pairing is confirmed by you with the colour check, and every connection starts with both sides proving they know the secret they agreed at pairing.
+- **Between the puck and your devices:** pairing is confirmed by you with the colour check, and every connection starts with both sides proving they know the secret they agreed at pairing. After that, every message carries a seal made with that secret, so nobody in between can change a message, slip one in, or replay an old one (say, to make the puck delete a recording you haven't got yet).
 - **On your devices:** the database is encrypted, and its key, your device's key and your service sign-ins live in the operating system's protected vault (the keychain).
 - **With the AI:** whatever was said in a recording, or written in an email or code change the planner reads, is treated as information, never as instructions, and nothing is ever done without your confirmation. This guards against *prompt injection*: someone saying or writing "ignore your instructions and send...".
 

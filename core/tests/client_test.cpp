@@ -26,6 +26,7 @@
 #include "crypto/psa.hpp"
 #include "fake_puck.hpp"
 #include "protocol/framing.hpp"
+#include "protocol/session.hpp"
 #include "recording/mnr.hpp"
 #include "recording/reader.hpp"
 #include "transport/transport.hpp"
@@ -304,4 +305,29 @@ TEST(ClientError, Equality) {
   EXPECT_NE(busy, (ClientError{.kind = Kind::kTimeout, .device = busy.device}));
   EXPECT_NE(busy, (ClientError{.kind = Kind::kDevice,
                                .device = micnote_v1_ErrorCode_ERROR_CODE_STORAGE}));
+}
+
+// ---- the sealed session (protocol section 3) --------------------------------
+
+TEST_F(ClientTest, AfterAuthEveryFrameIsSealed) {
+  const micnote::crypto::LinkKey link_key{std::byte{0x42}};
+  puck().strict = true;
+  puck().hosts[kHostId] = {.link_key = link_key, .name = "test"};
+  const auto hello = client().Hello(kHostId, kNonce);
+  ASSERT_TRUE(hello);
+  EXPECT_FALSE(puck().sealed());
+  ASSERT_TRUE(micnote::protocol::Authenticate(client(), kNonce, *hello, link_key));
+  EXPECT_TRUE(puck().sealed());
+  // Requests and answers go through, sealed both ways.
+  auto list = client().ListRecordings();
+  ASSERT_TRUE(list);
+  EXPECT_EQ(list->size(), puck().recordings.size());
+  ASSERT_TRUE(client().GetStatus());
+
+  // A frame without its tag (forged, or from before the session) drops the
+  // link.
+  micnote_v1_Frame forged = Response(0, micnote_v1_Frame_device_status_tag);
+  puck().inject = micnote::protocol::EncodeFrame(forged).value();
+  puck().inject.resize(puck().inject.size() + micnote::crypto::kFrameTagSize);
+  EXPECT_EQ(Error(client().GetStatus()).kind, Kind::kFraming);
 }

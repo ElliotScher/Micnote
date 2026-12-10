@@ -3,6 +3,10 @@
 // over L2CAP, the GATT fallback and USB CDC, and a frame may arrive split
 // across any number of transport packets, so decoding is incremental.
 // The firmware's mirror is firmware/app/src/proto_link/framing.c.
+//
+// Once the session starts, every frame is followed by a 16-byte tag
+// (protocol section 3, "Sealed frames"; crypto/pairing.hpp): SealFrame()
+// adds it, and a FrameDecoder told to RequireTags() checks it.
 #pragma once
 
 #include <micnote.pb.h>
@@ -13,6 +17,8 @@
 #include <optional>
 #include <span>
 #include <vector>
+
+#include "crypto/pairing.hpp"
 
 namespace micnote::protocol {
 
@@ -34,10 +40,22 @@ enum class FrameError : std::uint8_t {
   kTooLarge,
   // The frame's bytes aren't a valid Frame.
   kDecode,
+  // A sealed frame's tag is wrong: forged, replayed, reordered or dropped.
+  kBadTag,
+};
+
+// One direction of a sealed session: its key, and how many frames it has
+// carried.
+struct FrameMac {
+  crypto::LinkKey key{};
+  std::uint64_t counter = 0;
 };
 
 // Returns the length prefix followed by the encoded frame.
 std::expected<std::vector<std::byte>, FrameError> EncodeFrame(const micnote_v1_Frame &frame);
+
+// Appends the next tag to an encoded frame (EncodeFrame's output).
+void SealFrame(std::vector<std::byte> &frame, FrameMac &mac);
 
 // Reassembles frames from a byte stream. One decoder per link: after any
 // error the stream has lost sync, so every later Next() returns that same
@@ -50,6 +68,9 @@ class FrameDecoder {
   // The next complete frame; std::nullopt if more bytes are needed.
   std::expected<std::optional<micnote_v1_Frame>, FrameError> Next();
 
+  // From the next frame on, every frame must carry a correct tag under `key`.
+  void RequireTags(const crypto::LinkKey &key) { rx_ = FrameMac{.key = key, .counter = 0}; }
+
   // Bytes received but not yet returned as a frame.
   [[nodiscard]] std::size_t Buffered() const { return buffer_.size(); }
 
@@ -58,6 +79,7 @@ class FrameDecoder {
 
   std::vector<std::byte> buffer_;
   std::optional<FrameError> error_;
+  std::optional<FrameMac> rx_;
 };
 
 }  // namespace micnote::protocol

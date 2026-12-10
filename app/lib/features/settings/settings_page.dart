@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:micnote_core/micnote_core.dart';
 
 import '../../router.dart';
+import '../../security/lock_ui.dart';
 import 'email_accounts_section.dart';
 import 'github_section.dart';
 import 'models_section.dart';
@@ -40,6 +41,7 @@ class SettingsPage extends StatelessWidget {
             'switched off: Micnote would only use one through a subscription '
             'you already pay for, and no AI company offers that to apps yet.',
           ),
+          const AppLockTile(),
           heading('About'),
           Text(
             'Micnote, with libmicnote ${coreVersion()} (ABI $coreAbiVersion)',

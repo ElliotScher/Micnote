@@ -32,6 +32,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **API:** *Application Programming Interface*: the set of requests one program offers to others. A web service's API is how apps send email through Gmail, create GitHub issues, and so on. *In Micnote:* actions are carried out by calling the service's API directly from the app.
 
+**App lock:** an optional setting that makes Micnote ask you to unlock it (with your fingerprint, face or device PIN, or on Linux a PIN of Micnote's own) when it opens and before it does anything risky. It keeps out someone using your computer or phone while it's unlocked.
+
 **AppImage:** a Linux app packaged as a single file you can download and run on almost any Linux distribution.
 
 **APPROTECT:** a setting in Nordic chips that locks the debug port, so nobody can plug in a debugger and read the chip's memory. *In Micnote:* turned on in release builds of the firmware.
@@ -110,6 +112,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Core library, `libmicnote`:** the shared engine of Micnote, written in C++: syncing with the puck, decrypting, storing, transcribing and planning. Every app (phone or desktop) uses the same core.
 
+**Corpus, dictionary (fuzzing):** a fuzzer's *corpus* is its collection of interesting inputs, which it mutates to find new ones; Micnote seeds it with valid examples (`core/fuzz/corpus/`) so the fuzzer gets past the first checks quickly. A *dictionary* lists the words of the input format (JSON keys, token prefixes) for the fuzzer to splice in.
+
 **Coverage (line, function, branch), coverage gate:** how much of the code the tests actually run. *Line* coverage counts lines, *function* coverage counts functions, and *branch* coverage counts both sides of every decision (the "if" and the "else"). A *coverage gate* is a CI check that fails a change when coverage drops. *In Micnote:* every part of the project (core, firmware, app, tooling) must be 100% covered; see [Testing and coverage](testing.md).
 
 **CPL (Component Placement List):** a file telling a board assembler where each part goes on a circuit board.
@@ -133,6 +137,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 **Database, SQLite:** a structured store for data that can be searched and updated safely. SQLite is a small database that lives in a single file, used inside almost every phone app. *In Micnote:* recordings, transcripts and actions are kept in an encrypted SQLite database.
 
 **Debug port, SWD:** a set of pins on a chip that a *debugger* connects to, to load firmware and look inside the running chip. SWD (*Serial Wire Debug*) is Arm's version. See also *APPROTECT* and *J-Link*.
+
+**Dependabot:** a GitHub service that opens pull requests when something a project depends on has a new release. *In Micnote:* it keeps the commit-pinned GitHub Actions in the workflows up to date (`.github/dependabot.yml`).
 
 **Device class:** in Micnote, a rough category of machine (desktop, mobile, or mobile-small) used to choose AI models that will run well on it.
 
@@ -245,6 +251,7 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 **JSON:** a simple, widely used text format for structured data, like `{"name": "Jeff", "age": 40}`.
 
 **JSON Schema:** a standard way to describe what valid JSON looks like (which fields, what types). *In Micnote:* action schemas are written in it.
+**Just Works:** the Bluetooth pairing method used when a device has no screen or keypad to compare or type a code. It encrypts the link but can't tell whether someone sat in the middle during pairing. *In Micnote:* the puck pairs this way, so Micnote adds its own checks on top: the LED colours at pairing, and sealed frames after.
 
 ## K
 
@@ -279,6 +286,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 ## M
 
 **MagSafe, Qi2, Pixelsnap:** magnetic rings in the backs of phones (Apple's MagSafe, the Qi2 standard, Google's Pixelsnap) that hold chargers and accessories in place. *In Micnote:* the puck has a matching magnet ring and snaps onto the phone.
+
+**Man in the middle (MITM), relay:** an attacker who sits between two devices, passing their messages along (a *relay*) while reading or changing them. Each side thinks it's talking to the other. *In Micnote:* the colour check at pairing and sealed frames are what stop one.
 
 **MCUboot, secure boot, signed image:** MCUboot is a small program that runs first when the chip starts and checks the main firmware's digital signature before running it (*secure boot*). A *signed image* is firmware carrying that signature. So only firmware signed with Micnote's key can run on the puck.
 
@@ -319,6 +328,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 ## P
 
 **Pairing, SAS:** pairing is introducing two devices so they trust each other from then on. A *SAS* (*Short Authentication String*) is something short both devices show for you to compare, to make sure nobody is in the middle. *In Micnote:* the puck's light shows a sequence of colours, the app shows the same sequence, and you press the puck's button if they match.
+
+**PBKDF2:** a standard way to turn a password or PIN into a key-like fingerprint that is deliberately slow to compute, so guessing many PINs takes a long time. *In Micnote:* the app lock's PIN is stored only this way, never as itself.
 
 **PCB, Rev A, Rev B:** a PCB (*Printed Circuit Board*) is the green board that chips are soldered onto. "Rev A" is the first version of a custom board; "Rev B" is the corrected second version.
 
@@ -362,6 +373,8 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Release, tag, signing:** a *release* is a finished version published for people to install. A git *tag* marks the exact source it was built from. *Signing* attaches a cryptographic signature proving the files came from the project and weren't changed.
 
+**Replay (attack):** recording a valid message and sending it again later, hoping it's accepted a second time. *In Micnote:* fresh nonces in every session and a counter inside every sealed frame's tag make an old message fail.
+
 **Repository (repo):** see *git*.
 
 **RSSI:** a measure of how strong a received radio signal is.
@@ -380,7 +393,11 @@ Terms are in alphabetical order. *In Micnote* lines say how the project uses the
 
 **Scope (OAuth):** one permission an app asks for when you sign in with *OAuth*, such as "send email" or "see and edit calendar events". You can see each one on the sign-in screen, and on Google's you can untick some. *In Micnote:* a Google or Microsoft account's sign-in asks for email, contacts, calendar and tasks. The app keeps the list of what you allowed and uses an account only for what it allows. An account connected before calendar and tasks were added has to be connected again (Settings shows **Reconnect** beside it).
 
+**Screen reader:** software that reads the screen aloud (or on a braille display) for people who can't see it, such as VoiceOver, TalkBack, Narrator or Orca. It relies on each button and field having a name (a *label*). *In Micnote:* every screen is checked for labels, text contrast and tap-target size in `app/test/accessibility_test.dart`.
+
 **SDK:** see *NCS*.
+
+**Sealed frame, tag:** in Micnote's protocol, a message followed by a 16-byte *tag*: an HMAC of the message and its position in the conversation, under a key only the puck and the host share. A changed, invented, repeated or missing message has the wrong tag, and the connection ends. See [protocol §3](protocol.md#sealed-frames).
 
 **Send window:** a short wait (10 s for email) between confirming and really doing it, with an Undo button. *In Micnote:* if the app closes during the wait, nothing is sent; the action goes back to waiting for you.
 

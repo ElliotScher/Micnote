@@ -1,0 +1,15 @@
+# Keeps the pinned GitHub Actions current (stage 7 §4.6). Every workflow pins
+# actions by commit SHA with the version in a comment; Dependabot opens a pull
+# request that moves both when a release comes out. Weekly, grouped, so it's
+# one PR to review.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -38,6 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: tools/versions.env
           sparse-checkout-cone-mode: false
       - id: v
@@ -63,6 +64,8 @@ jobs:
       REPORTS: ../../kicad-reports
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: mkdir -p "$REPORTS"
       - name: ERC
         run: kicad-cli sch erc --exit-code-violations -o "$REPORTS/erc.rpt" puck.kicad_sch || { cat "$REPORTS/erc.rpt"; exit 1; }

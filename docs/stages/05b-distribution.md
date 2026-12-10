@@ -124,10 +124,10 @@ jobs:
 **PR 1: accounts and keys** (mostly manual; see `docs/releasing.md`)
 - [ ] S: apply for a pid.codes VID/PID; update firmware + the udev rule
 - [ ] M: Apple Developer account, certs, App Store Connect app; Google Play console app; Azure Trusted Signing; GPG release key (offline primary, CI subkey)
-- [ ] S: `docs/releasing.md` with key custody and the rotation procedure
+- [x] S: `docs/releasing.md` with key custody and the rotation procedure. *Note (2026-12-10):* every key (firmware active + backup, GPG primary + subkey, Apple, Azure, Android, Sparkle): what it signs, where the master copy and CI's copy live (only the `release` environment, behind approval), how it's backed up, rotated, and handled if lost or stolen, then the release steps and checklist. The keys themselves come with PR 1's accounts and stage 7's key ceremony
 
 **PR 2: desktop packaging**
-- [ ] M: fastforge config + Linux deb/rpm/AppImage + desktop file + AppStream metadata + udev rule
+- [ ] M: fastforge config + Linux deb/rpm/AppImage + desktop file + AppStream metadata + udev rule. *Deferred (2026-12-10)* until PR 1's accounts and the pid.codes product ID exist: none of it can be built or checked without CI, and the udev rule needs the ID. The packages' maintainer is `Elliot Scher <ElliotScher@users.noreply.github.com>` (decided)
 - [ ] M: macOS dmg, signing, notarization, Sparkle
 - [ ] M: Windows Inno Setup, signing, WinSparkle
 
@@ -135,7 +135,7 @@ jobs:
 - [ ] M: fastlane for iOS (match, pilot) and Android (supply); store listings; privacy labels ("Data Not Collected"); Play data-safety form
 
 **PR 4: models and firmware assets**
-- [ ] M: manifest, downloader with resume + hash check, first-run UI. *Partial:* the manifest exists (`models/manifest.json`, version 1, built into libmicnote; stage 2's registry reads it, with a `defaults` list per device class) and so does the hash check (`models::Verify`, `micnote-cli models verify`). The downloader (as a job that verifies while it writes), the LLM entries (stage 3) and the first-run UI remain
+- [ ] M: manifest, downloader with resume + hash check, first-run UI. *Partial:* the manifest exists (`models/manifest.json`, version 1, built into libmicnote; stage 2's registry reads it, with a `defaults` list per device class), with the LLM entries (stage 3), and so does the hash check (`models::Verify`, `micnote-cli models verify`). **The downloader (2026-12-10)** is in the app, not the core (`app/lib/features/settings/model_download.dart`): the app already speaks HTTPS through the OS on every platform, while the core's libcurl client isn't in the app's build and holds whole responses in memory. It streams to `<file>.part`, hashing as it writes; a stopped download resumes with a `Range` request after hashing what's there (a server that ignores the range sends it all, and it starts over); the file becomes `<file>` only if its size and SHA-256 match the manifest, so the core never loads a partial or tampered model. "Use a copy you already have" copies a file in under the same check. The models section, on the first-run screens and in Settings, has Download / Cancel / Try again with progress (`model_downloads.dart`). Tested against a scripted server (every failure leaves nothing the core would use) and once against Hugging Face itself: Silero stopped at 300 KB, then resumed, verified and put in place. Left: "download on Wi-Fi only" (phones, stage 5), and an unverified custom model with a warning badge, which needs the registry to accept models outside the manifest
 - [ ] S: firmware asset bundling + the in-app update flow wired to the bundled image
 
 **PR 5: pipeline**

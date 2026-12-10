@@ -1,0 +1,151 @@
+# Nightly fuzzing (stage 7 §4.1): every libFuzzer target in core/fuzz runs
+# for 30 minutes under ASan + UBSan, starting from its seed corpus
+# (core/fuzz/corpus, plus proto/testvectors for the parsers of puck data) and
+# from what the previous nights found (kept in the Actions cache). A crash
+# fails the job and uploads the input that caused it: treat it as a
+# high-severity bug until it's triaged (docs/testing.md, "Fuzzing").
+#
+# core.yml's weekly sanitizers job still runs every target for 30 s, so a
+# fuzzer that no longer builds is caught there too.
+name: fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *" # nightly
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "1800"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: fuzz_frame_decode, dict: "", extra: proto/testvectors }
+          - { target: fuzz_device_info_decode, dict: "", extra: "" }
+          - { target: fuzz_recording_reader, dict: "", extra: proto/testvectors }
+          - { target: fuzz_action_json, dict: core/fuzz/dict/json.dict, extra: "" }
+          - { target: fuzz_grammar_output, dict: core/fuzz/dict/json.dict, extra: "" }
+          - { target: fuzz_redact, dict: core/fuzz/dict/redact.dict, extra: "" }
+          - { target: fuzz_ogg_writer, dict: "", extra: "" }
+    env:
+      CC: clang-20
+      CXX: clang++-20
+      SECONDS_PER_TARGET: ${{ inputs.seconds || '1800' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build clang-20 libclang-rt-20-dev
+      - name: Build
+        run: |
+          cmake --preset fuzz
+          cmake --build --preset fuzz --target ${{ matrix.target }}
+      # What earlier nights found; restored from the newest entry, saved
+      # under a new key each run (caches can't be overwritten).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: found
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.target }}-
+      - name: Fuzz
+        run: |
+          mkdir -p found artifacts
+          seeds="core/fuzz/corpus/${{ matrix.target }}"
+          [ -d "$seeds" ] || seeds=""
+          dict="${{ matrix.dict }}"
+          # -max_total_time is checked between inputs, so `timeout` is the
+          # hard stop; -timeout reports any input slower than 10 s as a bug,
+          # -rss_limit_mb any that needs more than 2 GB.
+          timeout --kill-after=30 $((SECONDS_PER_TARGET + 300)) \
+            "build/fuzz/core/bin/${{ matrix.target }}" found $seeds ${{ matrix.extra }} \
+            ${dict:+-dict=$dict} -max_total_time="$SECONDS_PER_TARGET" -timeout=10 \
+            -rss_limit_mb=2048 -artifact_prefix=artifacts/ -print_final_stats=1
+      - name: Minimise what was found
+        if: always()
+        run: |
+          mkdir -p found.min
+          "build/fuzz/core/bin/${{ matrix.target }}" -merge=1 found.min found >/dev/null 2>&1 || true
+          if [ -n "$(ls -A found.min)" ]; then rm -rf found && mv found.min found; fi
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}-crashes
+          path: artifacts/
+          retention-days: 30
+
+  # The firmware's NCS toolchain image, as firmware.yml uses.
+  toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/versions.env
+          sparse-checkout-cone-mode: false
+      - id: image
+        run: |
+          get() { sed -n "s/^$1=\([^[:space:]#]*\).*/\1/p" tools/versions.env; }
+          echo "image=ghcr.io/nrfconnect/sdk-nrf-toolchain:$(get NCS_VERSION)@$(get NCS_TOOLCHAIN_IMAGE_DIGEST)" >>"$GITHUB_OUTPUT"
+
+  # The puck's own framing and dispatcher (firmware/tests/fuzz), built for
+  # 64-bit native_sim with clang's libFuzzer, ASan and UBSan.
+  firmware-link:
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ${{ needs.toolchain.outputs.image }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SECONDS_PER_TARGET: ${{ inputs.seconds || '1800' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/west-workspace
+      - name: clang with libFuzzer, and make
+        run: apt-get update -q && apt-get install -yq --no-install-recommends clang libclang-rt-dev make
+      - name: Build
+        run: |
+          ZEPHYR_TOOLCHAIN_VARIANT=host/llvm west build --no-sysbuild \
+            -b native_sim/native/64 firmware/tests/fuzz -d build/fw-fuzz
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: found
+          key: fuzz-firmware-link-${{ github.run_id }}
+          restore-keys: fuzz-firmware-link-
+      - name: Fuzz
+        run: |
+          mkdir -p found artifacts
+          timeout --kill-after=30 $((SECONDS_PER_TARGET + 300)) \
+            build/fw-fuzz/zephyr/zephyr.exe found firmware/tests/fuzz/corpus \
+            -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048 \
+            -artifact_prefix=artifacts/ -print_final_stats=1
+      - name: Minimise what was found
+        if: always()
+        run: |
+          mkdir -p found.min
+          build/fw-fuzz/zephyr/zephyr.exe -merge=1 found.min found >/dev/null 2>&1 || true
+          if [ -n "$(ls -A found.min)" ]; then rm -rf found && mv found.min found; fi
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-link-crashes
+          path: artifacts/
+          retention-days: 30

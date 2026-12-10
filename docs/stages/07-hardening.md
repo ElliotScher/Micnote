@@ -117,26 +117,26 @@ Walk through `docs/threat-model.md`, confirm each mitigation exists, and record 
 - GitHub Actions pinned by commit SHA (Dependabot updates them); `permissions: read-all` by default.
 - `osv-scanner` on the SBOM for every release; `pub` dependency review; FetchContent pins audited.
 - Reproducible-build check for the firmware: build twice from the same tag in different runners and compare hashes. Target: identical `zephyr.bin`.
-- `SECURITY.md` with a disclosure email and response times.
+- `SECURITY.md` with a private reporting channel and response times.
 
 ## 5. Task breakdown
 **Fuzzing**
-- [ ] M: finish all targets + corpora + dictionaries
-- [ ] S: the `fuzz.yml` nightly
-- [ ] M: triage and fix crashes
+- [x] M: finish all targets + corpora + dictionaries. *Partial (2026-12-10):* every host-side target in §4.1 exists (`core/fuzz/`: `fuzz_frame_decode`, `fuzz_device_info_decode`, `fuzz_recording_reader`, `fuzz_ogg_writer`, `fuzz_action_json`, `fuzz_grammar_output`, `fuzz_redact`), each with an oracle beyond "no crash" (docs/testing.md, "Fuzzing"), seed corpora written by `core/fuzz/make_corpus.py`, and dictionaries in `core/fuzz/dict/`. The `fuzz` preset now builds the cloud path (`MICNOTE_CLOUD`), which `fuzz_redact` needs. The puck's own target (`firmware/tests/fuzz/`, §4.1's `fuzz_frame_decode_fw`, widened to the whole dispatcher): the real framing and dispatcher on 64-bit native_sim with clang's libFuzzer, ASan and UBSan, over a paired host and a recording on simulated flash; a stranger's raw bytes, or a paired host's requests that the harness seals correctly (so the fuzzer reaches every in-session handler without forging tags). 190,000 inputs ran clean in its first three minutes
+- [x] S: the `fuzz.yml` nightly. *Note:* `.github/workflows/fuzz.yml`: each target 30 min a night under ASan + UBSan, from its seeds (and `proto/testvectors/` for the two that read puck data), keeping what it found in the Actions cache, minimised; a crash fails the job and uploads the input
+- [ ] M: triage and fix crashes. *Partial (2026-12-10):* the first local runs (about 40 million inputs) found one bug, now fixed with a regression test (`Redact.TermsLeavePlaceholdersAlone`): a user's term that spelled a placeholder ("EMAIL_1") replaced it, so the original couldn't be restored. One false alarm (the fuzzer, not the planner, skipped `Ground()`) was fixed in the target. Ends when §6's seven clean nights are in
 
 **Review**
-- [ ] L: threat-model walkthrough with evidence; write `review-v1.md` (findings rated with CVSS-style severity)
-- [ ] M: control-message replay protection (session nonce in AAD), if it's missing
-- [ ] M: app lock, screenshot protection, log scrubbing tests
+- [ ] L: threat-model walkthrough with evidence; write `review-v1.md` (findings rated with CVSS-style severity). *Partial (2026-12-10):* the software pass is in [`docs/security/review-v1.md`](../security/review-v1.md): evidence for every threat-model row that can be checked in code today, and four findings: F-1 (High, unauthenticated control frames: fixed with sealed frames), F-2 (Low, the redaction collision: fixed), F-3 (Medium, GitHub's `repo` scope is broader than needed: open, a GitHub App with fine-grained permissions is recommended) and F-4 (Low, the core's HTTPS client also allowed `http`: fixed, only `https` or plain `http` to 127.0.0.1). Left: the passes that need the final hardware, the pen test and the release pipeline
+- [x] M: control-message replay protection (session nonce in AAD), if it's missing. *Note (2026-12-10):* it was missing, and so was integrity: control frames after `Auth` relied on BLE link encryption, whose *Just Works* bonding can't detect a relay. Every frame after the session starts is now sealed: an HMAC tag under per-direction keys from the link key and both nonces, with an implicit counter ([protocol §3, "Sealed frames"](../protocol.md#sealed-frames); threat model §6.1). Both sides, known answers shared, attack tests (forged, replayed, unsealed, a `Hello` mid-session), and end to end in BabbleSim and with `micnote-cli` against the native_sim puck
+- [ ] M: app lock, screenshot protection, log scrubbing tests. *Partial (2026-12-10):* **the app lock** (decided: the system prompt where there is one, an app PIN on Linux): off by default, a switch in Settings › Privacy; asked when Micnote opens (a lock screen the router shows) and before a high-risk action is confirmed, after the hold. `app/lib/security/app_lock.dart` (the PIN as PBKDF2-HMAC-SHA256, 200,000 rounds on a background isolate, salted, in the keychain; from the fifth wrong PIN a wait of 30 s, doubling, up to 15 min) and `lock_ui.dart`; `local_auth` for the system prompt (Android's activity is now a `FlutterFragmentActivity`, iOS has a Face ID usage string). **Log scrubbing:** neither the app nor the core logs anything, and `app/test/no_logging_test.dart` keeps it so: it fails on any print, stderr, logger or stdio in the app's Dart or the core library's C++, and checks whisper.cpp and llama.cpp stay silenced (a transcript is never printed as it's made). Left: screenshot protection, a phone setting (`FLAG_SECURE`, the iOS secure overlay), with stage 5; the clipboard clearing (§4.5) too
 
 **Pen test**
 - [ ] L: BLE scenarios 1–8 with tooling; write-up
 
 **Keys and release**
 - [ ] M: key ceremony + MCUboot dual keys + APPROTECT provisioning script (`scripts/provision-puck.sh`: flash the signed MCUboot + app, write UICR, verify the lock)
-- [ ] S: CI hardening (SHA pins, permissions, environments)
-- [ ] S: `SECURITY.md`
+- [ ] S: CI hardening (SHA pins, permissions, environments). *Partial (2026-12-10):* every action was already pinned by commit and every workflow has `permissions: contents: read`; checkouts no longer keep the job's token on disk (`persist-credentials: false`), and Dependabot keeps the pins current (`.github/dependabot.yml`). Left: protected environments with approval, which come with stage 5b's `release.yml`
+- [x] S: `SECURITY.md`. *Note:* reports go through GitHub's private vulnerability reporting (no email address in the repo); switched on in the repository's settings on 2026-12-10 (Security → Private vulnerability reporting)
 
 ## 6. Testing and verification
 - `fuzz.yml` has run ≥ 7 nights with no new crashes.

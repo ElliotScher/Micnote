@@ -192,6 +192,7 @@ class CliTest : public ::testing::Test {
     if (path != "fake") {
       return std::unexpected(TransportError::kIo);
     }
+    puck_.Reconnect();  // each run is a new link
     return std::make_unique<Borrowed>(puck_);
   };
 

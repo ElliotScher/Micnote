@@ -19,7 +19,9 @@ namespace {
 using micnote::protocol::EncodeFrame;
 using micnote::protocol::FrameDecoder;
 using micnote::protocol::FrameError;
+using micnote::protocol::FrameMac;
 using micnote::protocol::kMaxFrameSize;
+using micnote::protocol::SealFrame;
 
 std::vector<std::byte> Bytes(std::initializer_list<std::uint8_t> values) {
   std::vector<std::byte> out;
@@ -211,4 +213,77 @@ TEST(Framing, EncodeRejectsUnterminatedString) {
   frame.body.error.code = micnote_v1_ErrorCode_ERROR_CODE_BUSY;
   std::ranges::fill(frame.body.error.detail, 'x');  // no NUL anywhere
   EXPECT_EQ(EncodeFrame(frame), std::unexpected(FrameError::kEncode));
+}
+
+// ---- sealed frames (protocol section 3) -------------------------------------
+
+namespace {
+
+constexpr micnote::crypto::LinkKey kKey{std::byte{7}};
+
+std::vector<std::byte> Sealed(const micnote_v1_Frame &f, FrameMac &mac) {
+  auto wire = EncodeFrame(f).value();
+  SealFrame(wire, mac);
+  return wire;
+}
+
+}  // namespace
+
+TEST(Framing, SealedFramesDecodeAByteAtATime) {
+  FrameMac tx{.key = kKey, .counter = 0};
+  auto wire = Sealed(SetTimeFrame(1, 100), tx);
+  const auto second = Sealed(SetTimeFrame(2, 200), tx);
+  EXPECT_EQ(tx.counter, 2U);
+  wire.insert(wire.end(), second.begin(), second.end());
+
+  FrameDecoder decoder;
+  decoder.RequireTags(kKey);
+  std::vector<std::uint32_t> got;
+  for (const std::byte b : wire) {
+    decoder.Push(std::span(&b, 1));
+    while (auto f = decoder.Next().value()) {
+      got.push_back(f->req_id);
+    }
+  }
+  EXPECT_EQ(got, (std::vector<std::uint32_t>{1, 2}));
+  EXPECT_EQ(decoder.Buffered(), 0U);
+}
+
+TEST(Framing, SealedFramesRejectReplayTamperingAndOtherKeys) {
+  const auto reject = [](const std::vector<std::byte> &wire, const micnote::crypto::LinkKey &key,
+                         int frames_first) {
+    FrameDecoder decoder;
+    decoder.RequireTags(key);
+    decoder.Push(wire);
+    for (int i = 0; i < frames_first; ++i) {
+      EXPECT_TRUE(decoder.Next().value().has_value());
+    }
+    EXPECT_EQ(decoder.Next().error(), FrameError::kBadTag);
+    // Sticky, like every framing error.
+    EXPECT_EQ(decoder.Next().error(), FrameError::kBadTag);
+  };
+  FrameMac tx{.key = kKey, .counter = 0};
+  const auto first = Sealed(SetTimeFrame(1, 100), tx);
+
+  // The same frame twice: the second carries the first counter's tag.
+  auto replayed = first;
+  replayed.insert(replayed.end(), first.begin(), first.end());
+  reject(replayed, kKey, 1);
+
+  // A changed byte, in the body or in the tag.
+  auto body = first;
+  body[3] ^= std::byte{1};
+  reject(body, kKey, 0);
+  auto tag = first;
+  tag.back() ^= std::byte{1};
+  reject(tag, kKey, 0);
+
+  // The other direction's key.
+  reject(first, micnote::crypto::LinkKey{std::byte{8}}, 0);
+
+  // An unsealed frame where a sealed one is due: its next bytes are read
+  // as its tag.
+  auto unsealed = EncodeFrame(SetTimeFrame(1, 100)).value();
+  unsealed.resize(unsealed.size() + micnote::crypto::kFrameTagSize);
+  reject(unsealed, kKey, 0);
 }

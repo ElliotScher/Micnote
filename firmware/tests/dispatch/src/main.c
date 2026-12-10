@@ -114,11 +114,70 @@ static micnote_v1_Frame resp;
 static uint8_t wire[MN_FRAME_MAX_WIRE];
 static uint32_t next_req_id = 1;
 
+/* This link's Hello nonce. */
+static uint8_t n_h[16];
+
+/* The host's side of the sealed session (protocol section 3): it seals
+ * what it sends after Ok to Auth, or PairDone, and checks what it gets. */
+static struct {
+    bool on;
+    psa_key_id_t tx; /* to the puck */
+    psa_key_id_t rx; /* from it */
+    uint64_t tx_count;
+    uint64_t rx_count;
+} hs;
+
+static int host_check(void *ctx, const uint8_t *frame, size_t len,
+                      const uint8_t tag[MN_FRAME_TAG_SIZE])
+{
+    ARG_UNUSED(ctx);
+    return mn_frame_tag_verify(hs.rx, hs.rx_count++, frame, len, tag);
+}
+
+static void host_end_session(void)
+{
+    psa_destroy_key(hs.tx);
+    psa_destroy_key(hs.rx);
+    memset(&hs, 0, sizeof(hs));
+    mn_framer_require_tags(&host_framer, NULL, NULL);
+}
+
+/* After the frame that started the session; false if the keys failed. */
+static bool host_start_session(psa_key_id_t link_key, const uint8_t n_d[16])
+{
+    if (mn_session_keys(link_key, n_h, n_d, &hs.tx, &hs.rx) != 0) {
+        return false;
+    }
+    hs.on = true;
+    mn_framer_require_tags(&host_framer, host_check, NULL);
+    return true;
+}
+
+/* req, encoded as the host sends it: sealed in a session, except Hello,
+ * which starts the link over. Returns its length, or <= 0 on failure. */
+static int host_encode(void)
+{
+    int n = mn_frame_encode(&req, wire, sizeof(wire));
+
+    if (n <= 0) {
+        return n;
+    }
+    if (req.which_body == micnote_v1_Frame_hello_tag) {
+        host_end_session();
+    } else if (hs.on) {
+        if (mn_frame_tag(hs.tx, hs.tx_count++, wire, (size_t)n, &wire[n]) != 0) {
+            return -EIO;
+        }
+        n += MN_FRAME_TAG_SIZE;
+    }
+    return n;
+}
+
 static void send_request(pb_size_t tag)
 {
     req.req_id = next_req_id++;
     req.which_body = tag;
-    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+    const int n = host_encode();
 
     zassert_true(n > 0);
     zassert_ok(mn_link_rx(&link, wire, (size_t)n));
@@ -153,8 +212,6 @@ static void expect_error(micnote_v1_ErrorCode code)
     zassert_equal(r->body.error.code, code, "code %d", r->body.error.code);
 }
 
-static uint8_t n_h[16];
-
 /* Hello as `id`; returns the HelloAck (or fails the test). */
 static const micnote_v1_HelloAck *hello_as(const uint8_t id[8])
 {
@@ -178,6 +235,7 @@ static void auth(int slot, const uint8_t n_d[16])
         mn_pair_proof(mn_hosts_link_key(slot), MN_PROOF_HOST, n_h, n_d, req.body.auth.host_proof));
     send_request(micnote_v1_Frame_auth_tag);
     zassert_equal(next()->which_body, micnote_v1_Frame_ok_tag);
+    zassert_true(host_start_session(mn_hosts_link_key(slot), n_d));
 }
 
 /* A full session for host_a: Hello, check the device's proof, Auth. */
@@ -351,6 +409,7 @@ static void before_each(void *fixture)
 
     mn_link_init(&link, &cfg, capture, NULL);
     mn_framer_init(&host_framer);
+    host_end_session();
     sent_len = 0;
     read_pos = 0;
     send_result = 0;
@@ -597,6 +656,9 @@ ZTEST(dispatch, test_pairing_end_to_end)
     zassert_equal(r->body.pair_done.host_slot, 1);
     zassert_equal(sas_cleared, 1);
     zassert_equal(mn_link_pair_press(&link), -EALREADY);
+    /* Sealed from here, with PairChallenge's nonce. */
+    zassert_true(link.sealed);
+    zassert_true(host_start_session(mn_hosts_link_key(1), n_d));
 
     /* The link is a session now. */
     memset(&req, 0, sizeof(req));
@@ -949,12 +1011,158 @@ ZTEST(dispatch, test_request_split_across_packets)
     req.which_body = micnote_v1_Frame_hello_tag;
     req.body.hello.proto_version = 1;
     memcpy(req.body.hello.host_id, host_id, 8);
-    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+    const int n = host_encode();
 
     for (int i = 0; i < n; i++) {
         zassert_ok(mn_link_rx(&link, &wire[i], 1));
     }
     zassert_equal(next()->which_body, micnote_v1_Frame_hello_ack_tag);
+}
+
+/* ---- the sealed session (protocol section 3) ---------------------------- */
+
+/* A request without its tag (forged, or replayed from before the session)
+ * drops the link; nothing is answered. */
+ZTEST(dispatch, test_unsealed_request_in_session_drops_the_link)
+{
+    hello();
+    zassert_true(link.sealed);
+    const size_t before = sent_len;
+
+    memset(&req, 0, sizeof(req));
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_get_status_tag;
+    int n = mn_frame_encode(&req, wire, sizeof(wire));
+
+    memset(&wire[n], 0, MN_FRAME_TAG_SIZE);
+    n += MN_FRAME_TAG_SIZE;
+    zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EACCES);
+    zassert_equal(sent_len, before, "nothing answered");
+    zassert_equal(link.state, MN_LINK_NONE);
+    zassert_false(link.sealed);
+}
+
+/* A sealed request captured and sent again (an Ack, say): its counter has
+ * passed, so the tag is wrong. */
+ZTEST(dispatch, test_replayed_request_drops_the_link)
+{
+    static uint8_t captured[MN_FRAME_MAX_WIRE];
+
+    hello();
+    memset(&req, 0, sizeof(req));
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_get_status_tag;
+    const int n = host_encode();
+
+    memcpy(captured, wire, (size_t)n);
+    zassert_ok(mn_link_rx(&link, wire, (size_t)n));
+    zassert_equal(next()->which_body, micnote_v1_Frame_device_status_tag);
+    zassert_equal(mn_link_rx(&link, captured, (size_t)n), -EACCES);
+    zassert_equal(link.state, MN_LINK_NONE);
+}
+
+/* Hello is never sealed: in a session it starts the link over, as a host
+ * reconnecting over USB does, and the next session uses new keys. */
+ZTEST(dispatch, test_hello_in_a_session_starts_over)
+{
+    hello();
+    zassert_true(link.sealed);
+    hello();
+    zassert_true(link.sealed);
+    memset(&req, 0, sizeof(req));
+    send_request(micnote_v1_Frame_get_status_tag);
+    zassert_equal(next()->which_body, micnote_v1_Frame_device_status_tag);
+    zassert_true(nothing_more());
+}
+
+/* The session keys can't be made: Ok went out, then the link drops. */
+ZTEST(dispatch, test_session_keys_failing_drops_the_link)
+{
+    uint8_t n_d[16];
+    const micnote_v1_HelloAck *ack = hello_as(host_id);
+
+    memcpy(n_d, ack->device_nonce, 16);
+    memset(&req, 0, sizeof(req));
+    zassert_ok(
+        mn_pair_proof(mn_hosts_link_key(0), MN_PROOF_HOST, n_h, n_d, req.body.auth.host_proof));
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_auth_tag;
+    const int n = host_encode();
+
+    mn_fault_status("psa_import_key", 1, PSA_ERROR_INSUFFICIENT_MEMORY);
+    zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);
+    mn_fault_clear();
+    zassert_equal(next()->which_body, micnote_v1_Frame_ok_tag);
+    zassert_equal(link.state, MN_LINK_NONE);
+    zassert_false(link.sealed);
+}
+
+/* A tag that can't be computed: the answer isn't sent, the link drops. */
+ZTEST(dispatch, test_tag_failing_drops_the_link)
+{
+    hello();
+    const size_t before = sent_len;
+
+    memset(&req, 0, sizeof(req));
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_get_status_tag;
+    const int n = host_encode();
+
+    /* The first is the puck checking the request's tag; the second, its
+     * answer's. */
+    mn_fault_status("psa_mac_sign_setup", 2, PSA_ERROR_HARDWARE_FAILURE);
+
+    zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);
+    mn_fault_clear();
+    zassert_equal(sent_len, before, "nothing answered");
+}
+
+/* HMAC-SHA256 always gives 32 bytes; anything else is a failed tag. */
+ZTEST(dispatch, test_short_mac_drops_the_link)
+{
+    hello();
+    memset(&req, 0, sizeof(req));
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_get_status_tag;
+    const int n = host_encode();
+
+    mn_fault_len("psa_mac_sign_finish", 1, 16);
+    zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EACCES);
+    mn_fault_clear();
+}
+
+/* The frame that would start the session can't be sent: no session. */
+ZTEST(dispatch, test_ok_not_sent_starts_no_session)
+{
+    uint8_t n_d[16];
+    const micnote_v1_HelloAck *ack = hello_as(host_id);
+
+    memcpy(n_d, ack->device_nonce, 16);
+    memset(&req, 0, sizeof(req));
+    zassert_ok(
+        mn_pair_proof(mn_hosts_link_key(0), MN_PROOF_HOST, n_h, n_d, req.body.auth.host_proof));
+    req.req_id = next_req_id++;
+    req.which_body = micnote_v1_Frame_auth_tag;
+    const int n = host_encode();
+
+    send_result = -EIO;
+    zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);
+    send_result = 0;
+    zassert_false(link.sealed);
+}
+
+ZTEST(dispatch, test_pair_done_not_sent_starts_no_session)
+{
+    uint8_t n_d[16];
+
+    make_host_b();
+    window_open = true;
+    begin_pairing_b(n_d);
+    confirm(true);
+    send_result = -EIO;
+    zassert_equal(mn_link_pair_press(&link), -EIO);
+    send_result = 0;
+    zassert_false(link.sealed);
 }
 
 ZTEST(dispatch, test_garbage_drops_the_link)
@@ -973,7 +1181,7 @@ ZTEST(dispatch, test_send_failure_is_returned)
     req.which_body = micnote_v1_Frame_hello_tag;
     req.body.hello.proto_version = 1;
     memcpy(req.body.hello.host_id, host_id, 8);
-    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+    const int n = host_encode();
 
     send_result = -EIO;
     zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);
@@ -992,7 +1200,7 @@ static void quiet_send(pb_size_t tag)
 {
     req.req_id = next_req_id++;
     req.which_body = tag;
-    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+    const int n = host_encode();
 
     if (n > 0) {
         (void)mn_link_rx(&link, wire, (size_t)n);
@@ -1049,7 +1257,8 @@ static bool quiet_session(void)
     }
     quiet_send(micnote_v1_Frame_auth_tag);
     r = quiet_next();
-    const bool ok = r != NULL && r->which_body == micnote_v1_Frame_ok_tag;
+    const bool ok = r != NULL && r->which_body == micnote_v1_Frame_ok_tag &&
+                    host_start_session(mn_hosts_link_key(0), n_d);
 
     drain();
     return ok;
@@ -1355,7 +1564,7 @@ ZTEST(dispatch, test_fetch_when_sending_fails)
     send_result = -EIO;
     req.req_id = next_req_id++;
     req.which_body = micnote_v1_Frame_fetch_tag;
-    const int n = mn_frame_encode(&req, wire, sizeof(wire));
+    const int n = host_encode();
 
     zassert_true(n > 0);
     zassert_equal(mn_link_rx(&link, wire, (size_t)n), -EIO);

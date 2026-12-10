@@ -1,0 +1,10 @@
+# Built, not run, by twister: libFuzzer runs it (docs/testing.md, "Fuzzing").
+# Only clang on 64-bit native_sim has libFuzzer, so `twister -p native_sim`
+# leaves it out; fuzz.yml builds and runs it nightly.
+tests:
+  micnote.fuzz.link:
+    platform_allow:
+      - native_sim/native/64
+    toolchain_allow: llvm
+    build_only: true
+    tags: proto fuzz

@@ -48,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: tools/versions.env
           sparse-checkout-cone-mode: false
       - id: v
@@ -62,6 +63,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # libclang for ffigen; clang 20 and ninja for the build hook; libmpv
       # for the test that plays through the real media_kit player.
       - name: Install tools
@@ -119,6 +122,8 @@ jobs:
           - { platform: ios, os: macos-latest, build: ios --release --no-codesign }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         run: |

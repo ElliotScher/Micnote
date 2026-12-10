@@ -49,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: tools/versions.env
           sparse-checkout-cone-mode: false
       - id: image
@@ -78,6 +79,8 @@ jobs:
             cmake_args: -DEXTRA_CONF_FILE=release.conf
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/west-workspace
       - name: Build
         run: west build -b "${{ matrix.board }}" firmware/app -d "build/${{ matrix.dir }}" -- ${{ matrix.cmake_args }}
@@ -100,6 +103,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/west-workspace
       # native_sim builds a 32-bit Linux program with the host compiler, and its
       # runner with make; the toolchain image has neither. dpkg prints a "perl
@@ -152,6 +157,8 @@ jobs:
       BSIM_COMPONENTS_PATH: ${{ github.workspace }}/external/tools/bsim/components
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/west-workspace
       # Same as twister's: the simulated boards are 32-bit Linux programs.
       - name: Host compiler (32-bit) and make
@@ -181,6 +188,8 @@ jobs:
       BSIM_COMPONENTS_PATH: ${{ github.workspace }}/external/tools/bsim/components
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/west-workspace
       - name: Host compiler (32-bit) and make
         run: apt-get update -q && apt-get install -yq --no-install-recommends gcc-multilib g++-multilib make
@@ -210,6 +219,8 @@ jobs:
       CXX: g++-14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libc6-i386 libsecret-1-dev
       - name: Build micnote-cli
         run: |
@@ -231,6 +242,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq clang-format-20
       - name: clang-format
         run: git ls-files 'firmware/*.c' 'firmware/*.h' | xargs clang-format-20 --dry-run --Werror

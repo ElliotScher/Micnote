@@ -1,6 +1,7 @@
 #include "pairing.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <string.h>
 
 #include <mbedtls/platform_util.h>
@@ -153,4 +154,84 @@ int mn_pair_proof_verify(psa_key_id_t link_key, const char *label,
         return -EBADMSG;
     }
     return st == PSA_SUCCESS ? 0 : -EIO;
+}
+
+/* One raw session key, imported as a volatile HMAC key. */
+static int session_key(psa_key_id_t link_key, const char *label,
+                       const uint8_t n_h[MN_PAIR_NONCE_SIZE], const uint8_t n_d[MN_PAIR_NONCE_SIZE],
+                       psa_key_id_t *out)
+{
+    uint8_t raw[MN_PAIR_PROOF_SIZE];
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    int ret = -EIO;
+
+    *out = PSA_KEY_ID_NULL;
+    psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
+    psa_set_key_bits(&attr, 256);
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
+    psa_set_key_algorithm(&attr, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+    if (mn_pair_proof(link_key, label, n_h, n_d, raw) == 0 &&
+        psa_import_key(&attr, raw, sizeof(raw), out) == PSA_SUCCESS) {
+        ret = 0;
+    }
+    mbedtls_platform_zeroize(raw, sizeof(raw));
+    return ret;
+}
+
+int mn_session_keys(psa_key_id_t link_key, const uint8_t n_h[MN_PAIR_NONCE_SIZE],
+                    const uint8_t n_d[MN_PAIR_NONCE_SIZE], psa_key_id_t *to_puck,
+                    psa_key_id_t *to_host)
+{
+    if (session_key(link_key, MN_SESSION_TO_PUCK, n_h, n_d, to_puck) != 0) {
+        return -EIO;
+    }
+    /* GCOVR_EXCL_START: the first key was made from the same link key, so
+     * only running out of key slots fails here. */
+    if (session_key(link_key, MN_SESSION_TO_HOST, n_h, n_d, to_host) != 0) {
+        psa_destroy_key(*to_puck);
+        *to_puck = PSA_KEY_ID_NULL;
+        return -EIO;
+    }
+    /* GCOVR_EXCL_STOP */
+    return 0;
+}
+
+int mn_frame_tag(psa_key_id_t key, uint64_t counter, const uint8_t *frame, size_t len,
+                 uint8_t tag[MN_SESSION_TAG_SIZE])
+{
+    uint8_t ctr[8];
+    uint8_t mac[PSA_HASH_LENGTH(PSA_ALG_SHA_256)];
+    size_t mac_len = 0;
+    psa_mac_operation_t op = PSA_MAC_OPERATION_INIT;
+
+    for (size_t i = 0; i < sizeof(ctr); i++) {
+        ctr[i] = (uint8_t)(counter >> (8U * i));
+    }
+    const bool ok = psa_mac_sign_setup(&op, key, PSA_ALG_HMAC(PSA_ALG_SHA_256)) == PSA_SUCCESS &&
+                    psa_mac_update(&op, ctr, sizeof(ctr)) == PSA_SUCCESS &&
+                    psa_mac_update(&op, frame, len) == PSA_SUCCESS &&
+                    psa_mac_sign_finish(&op, mac, sizeof(mac), &mac_len) == PSA_SUCCESS &&
+                    mac_len == sizeof(mac);
+
+    psa_mac_abort(&op);
+    if (ok) {
+        memcpy(tag, mac, MN_SESSION_TAG_SIZE);
+    }
+    mbedtls_platform_zeroize(mac, sizeof(mac));
+    return ok ? 0 : -EIO;
+}
+
+int mn_frame_tag_verify(psa_key_id_t key, uint64_t counter, const uint8_t *frame, size_t len,
+                        const uint8_t tag[MN_SESSION_TAG_SIZE])
+{
+    uint8_t want[MN_SESSION_TAG_SIZE];
+    uint8_t diff = 0;
+
+    if (mn_frame_tag(key, counter, frame, len, want) != 0) {
+        return -EIO;
+    }
+    for (size_t i = 0; i < MN_SESSION_TAG_SIZE; i++) {
+        diff |= (uint8_t)(want[i] ^ tag[i]);
+    }
+    return diff == 0 ? 0 : -EBADMSG;
 }

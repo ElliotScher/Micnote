@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: shellcheck
         run: shellcheck -x scripts/*.sh scripts/lib/*.sh .github/scripts/*.sh
       - name: PSScriptAnalyzer
@@ -76,6 +78,8 @@ jobs:
             expect: "^cmake .* MISSING;^C\\+\\+ compiler .* MISSING"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run doctor
         env:
           CXX: ${{ matrix.cxx }}
@@ -110,6 +114,8 @@ jobs:
             expect: "^cmake .* OK;^C\\+\\+23 probe .*builds, runs +OK"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run doctor
         shell: pwsh
         env:
@@ -163,6 +169,8 @@ jobs:
           - { name: macos, os: macos-latest }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Bootstrap (exits non-zero unless its doctor run passes)
         run: bash scripts/bootstrap.sh --yes --no-firmware
       - name: Second run installs nothing
@@ -179,6 +187,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Bootstrap (exits non-zero unless its doctor run passes)
         shell: powershell
         run: |
@@ -200,6 +210,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Full bootstrap, NCS toolchain included
         run: bash scripts/bootstrap.sh --yes
       - name: NCS toolchain is usable

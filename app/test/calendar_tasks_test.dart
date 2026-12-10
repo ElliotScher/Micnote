@@ -26,6 +26,8 @@ import 'package:micnote/connectors/when.dart';
 import 'package:micnote/features/settings/email_accounts_section.dart';
 import 'package:micnote/state/providers.dart';
 
+import 'a11y.dart';
+
 import 'email_test.dart' show SettingsCore, hit, idToken;
 
 /// Google, Microsoft and the token endpoint, by "METHOD host/path".
@@ -825,6 +827,7 @@ void main() {
       expect(find.text('Where: Room 4'), findsOneWidget);
       expect(find.text('Invited: jeff@example.com'), findsOneWidget);
       expect(find.text('Bring numbers.'), findsOneWidget);
+      await checkAccessibility(tester);
       final bare = await f.calendar.preview(
         event({'title': 'x', 'account_id': 'nobody@x.example'}),
       );
@@ -889,6 +892,7 @@ void main() {
       );
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       await tester.pumpAndSettle();
+      await checkAccessibility(tester);
       expect(find.text('Still needed'), findsNWidgets(2));
       expect(find.text('Must be after the start'), findsOneWidget);
       await tester.enterText(find.widgetWithText(TextField, 'Title'), 'Sync');
@@ -1259,6 +1263,7 @@ void main() {
       await tester.pumpWidget(host(p.body));
       expect(find.textContaining('Due: '), findsOneWidget);
       expect(find.text('2 litres'), findsOneWidget);
+      await checkAccessibility(tester);
       await f.add(outlook, allMicrosoft);
       final o = await f.tasks.preview(
         reminder({
@@ -1361,6 +1366,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await checkAccessibility(tester);
       expect(find.text('Still needed'), findsOneWidget);
       expect(find.text('There\'s no list called "Nope"'), findsOneWidget);
       await tester.enterText(find.widgetWithText(TextField, 'Title'), 'Milk');

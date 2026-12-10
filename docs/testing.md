@@ -102,6 +102,27 @@ Widget and unit tests under `app/test` and `app/packages/micnote_core/test`. Mos
 
 `unittest` suites beside the scripts (`proto/test_*.py`, `tools/test_*.py`), standard library only, under coverage.py with branch coverage.
 
+## Fuzzing
+
+Coverage shows the tests run every line; *fuzzing* looks for the inputs nobody thought to write a test for. A fuzzer (here libFuzzer, with AddressSanitizer and UndefinedBehaviorSanitizer catching memory mistakes) feeds a piece of code millions of generated inputs, keeps the ones that reach new code, and stops at the first crash. Every parser of data Micnote doesn't control has a target in `core/fuzz/` (stage 7 §4.1):
+
+| Target | What it reads | What must hold besides "no crash" |
+|---|---|---|
+| `fuzz_frame_decode` | bytes from the link, split across two packets | anything decoded encodes again |
+| `fuzz_device_info_decode` | a puck's `DeviceInfo` | the board name stays NUL-terminated |
+| `fuzz_recording_reader` | a synced `.mnr` file | a finished recording's marker count matches its trailer |
+| `fuzz_ogg_writer` | a decrypted chunk's contents | every page's CRC is right, and the pages carry exactly the input's packets |
+| `fuzz_action_json` | an action draft | a draft valid when final is valid as a draft; a valid draft fills only its action's fields |
+| `fuzz_grammar_output` | a model's answer, or a connector definition | a model never fills a user-only field (attachments, milestone) or a field outside the schema; any definition the registry takes gets a grammar |
+| `fuzz_redact` | text, with terms or names | every `[` in the result begins a real placeholder; with nothing dropped, restoring gives the text back |
+| `firmware/tests/fuzz` (the puck) | a stranger's raw bytes on a fresh link, or a paired host's requests, which the harness seals correctly | everything the puck sends parses and answers a request; a stranger never gets a session |
+
+The puck's target runs the real framing and dispatcher on 64-bit native_sim, built with clang's libFuzzer, ASan and UBSan (`ZEPHYR_TOOLCHAIN_VARIANT=host/llvm`; twister's usual `-p native_sim` run skips it). Its seeds are in `firmware/tests/fuzz/corpus/` (`make_corpus.py` there).
+
+Each host-side target starts from the seed inputs in `core/fuzz/corpus/<target>/` (written by `core/fuzz/make_corpus.py`; run it again after changing a connector's schema), and the two that read puck data also from `proto/testvectors/`. `core/fuzz/dict/` holds dictionaries: the words of each format, which the fuzzer splices in.
+
+In CI, `core.yml`'s weekly sanitizers job runs every target for 30 seconds, and `fuzz.yml` runs each (the puck's too) for 30 minutes every night, keeping what it found in the Actions cache for the next night. A crash fails the job and uploads the input as an artifact. **Treat it as a high-severity bug until it's triaged**: reproduce it by running the target on that file, fix it, and add the case to the unit tests (`TermsLeavePlaceholdersAlone` in `redact_test.cpp` came from `fuzz_redact` this way).
+
 ## Running it yourself
 
 From the repo root. The tools' versions are in `tools/versions.env` (`GCOVR_VERSION`, `COVERAGE_VERSION`).
@@ -127,6 +148,16 @@ python3 tools/coverage_gate.py --root app --src lib app/coverage/lcov.info
 (cd app/packages/micnote_core && dart test --coverage-path=coverage/lcov.info --branch-coverage)
 python3 tools/coverage_gate.py --root app/packages/micnote_core --src lib --src hook \
   --exclude lib/src/bindings.dart app/packages/micnote_core/coverage/lcov.info
+
+# Fuzzing (clang): every target for a minute, from its seeds.
+CC=clang CXX=clang++ cmake --preset fuzz && cmake --build --preset fuzz
+for t in build/fuzz/core/bin/fuzz_*; do n=$(basename "$t"); mkdir -p "build/found/$n"
+  "$t" "build/found/$n" $(ls -d "core/fuzz/corpus/$n" 2>/dev/null) -max_total_time=60; done
+
+# The puck's link (clang, 64-bit native_sim).
+ZEPHYR_TOOLCHAIN_VARIANT=host/llvm west build --no-sysbuild -b native_sim/native/64 \
+  firmware/tests/fuzz -d build/fw-fuzz
+mkdir -p build/found/fw && build/fw-fuzz/zephyr/zephyr.exe build/found/fw firmware/tests/fuzz/corpus -max_total_time=60
 
 # Python tooling.
 coverage run -m unittest discover -s proto -p "test_*.py"

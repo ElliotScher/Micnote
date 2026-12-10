@@ -1,0 +1,1 @@
+{"connector": "github", "type": "create_issue", "schema_version": 1, "params": {"repo": "ElliotScher/Micnote", "title": "Pairing times out", "body_markdown": "Pairing over USB times out after 30 s.", "labels": ["bug"]}, "rationale": "Said in the memo.", "confidence": 0.9, "missing_fields": []}

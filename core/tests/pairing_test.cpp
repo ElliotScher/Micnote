@@ -91,6 +91,31 @@ TEST(Pairing, VerifyProof) {
   EXPECT_FALSE(VerifyProof(key, kProofPuck, kNh, kNd, std::span(kDeviceProof).first(16)));
 }
 
+// Sealed frames (protocol section 3). The tags are of the frame
+// 04 08 01 1a 00: Frame{req_id 1, get_status {}} with its length prefix.
+TEST(Pairing, SessionKeysAndFrameTagsMatchKnownAnswers) {
+  const auto keys = micnote::crypto::DeriveSessionKeys(kLinkKey, kNh, kNd);
+  EXPECT_EQ(keys.to_puck,
+            Hex<32>("3d8c0d584216a2f25a5076befd310cc96ba018551d4ce4388e79dea697ab4e77"));
+  EXPECT_EQ(keys.to_host,
+            Hex<32>("c474a42899026991664f6089d0becaa1b0ff8a411646f80e3ad5b718415cadd9"));
+  const auto frame = Hex<5>("0408011a00");
+  using micnote::crypto::MakeFrameTag;
+  using micnote::crypto::VerifyFrameTag;
+  const auto tag0 = Hex<16>("72c42b65d6e17c5674809e3760fe9baf");
+  EXPECT_EQ(MakeFrameTag(keys.to_puck, 0, frame), tag0);
+  EXPECT_EQ(MakeFrameTag(keys.to_puck, 1, frame), Hex<16>("2c14835ea9101efb0db466dc429eeea6"));
+  EXPECT_EQ(MakeFrameTag(keys.to_host, 0, frame), Hex<16>("3b45f78c48526208fc0e2be0bd0b460c"));
+  EXPECT_TRUE(VerifyFrameTag(keys.to_puck, 0, frame, tag0));
+  // Another counter (a replay), another key (the other direction), or a
+  // changed byte: refused.
+  EXPECT_FALSE(VerifyFrameTag(keys.to_puck, 1, frame, tag0));
+  EXPECT_FALSE(VerifyFrameTag(keys.to_host, 0, frame, tag0));
+  auto changed = frame;
+  changed[4] ^= std::byte{1};
+  EXPECT_FALSE(VerifyFrameTag(keys.to_puck, 0, changed, tag0));
+}
+
 TEST(Pairing, RefusesLowOrderDeviceKey) {
   auto host = micnote::crypto::ImportX25519(kHostPriv);
   ASSERT_TRUE(host);

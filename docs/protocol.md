@@ -8,6 +8,7 @@
 > - **Messages** are defined once in a schema file (`proto/micnote.proto`) using *protobuf*, a compact format for structured data; code for both sides is generated from it.
 > - **Framing:** messages are sent one after another as "length, then content", so the receiver always knows where one ends and the next begins. Anything malformed ends the connection rather than guessing.
 > - **Sessions:** every connection starts with a *challenge-response*: each side sends a fresh random number and the other answers with a code only the shared pairing secret can produce, so recorded old conversations can't be replayed.
+> - **Sealed messages:** once a session has started, every message carries a short *tag*, a code computed from the message, its place in the conversation and a key only the two sides have. Someone who gets between them can't change a message, add one, or send an old one again: the tag wouldn't match, and the connection ends.
 > - **Recording files (`.mnr`):** each recording is stored encrypted in pieces, with its key locked separately for every paired device.
 > - **Pairing:** a one-time introduction confirmed by matching colours on the puck's light with those in the app, and a press of the puck's button.
 > - **Versioning:** the protocol has a version number; within a version, changes only ever add things, so older and newer software keep working together.
@@ -32,8 +33,10 @@ Sections marked **(stage 1, PR n)** describe design that the named PR implements
 Every message on every transport is:
 
 ```
-varint length  |  Frame (length bytes, protobuf-encoded)
+varint length  |  Frame (length bytes, protobuf-encoded)  [ |  tag (16 bytes) ]
 ```
+
+The tag is there once the session is sealed (§3, "Sealed frames"); the length doesn't count it.
 
 - **Varint:** protobuf's base-128 encoding, low 7 bits first, high bit set on every byte except the last.
 - **Maximum frame:** `micnote_v1_Frame_size` = **4142** bytes (a `Chunk` with a full payload), so the prefix is at most **2 bytes**. A receiver rejects a prefix longer than 2 bytes, or a length above 4142, *before* reading the body.
@@ -77,6 +80,28 @@ message Frame { uint32 req_id = 1; oneof body { ... } }
 | session | `Auth` → `Ok`, or `PairDone` | everything except `PairConfirm` | — |
 
 A wrong `host_proof` gets `Error{UNPAIRED}` and drops the link back to "none". A `Hello` in any state starts over.
+
+### Sealed frames
+
+Decided 2026-12-10, after the stage 7 review found that nothing after `Auth` was authenticated by Micnote itself: integrity rested on the BLE link encryption, whose bonding is *Just Works* (the puck has no display), so an attacker who relayed the first bond could later change or inject requests, for example an `Ack` that deletes a recording before it's synced. Audio was never at risk (it's encrypted to the host, §7).
+
+From the session's start, every frame in both directions except `Hello` is **sealed**: followed by a 16-byte tag.
+
+```
+k_to_puck = HMAC-SHA256(link_key, "hkey" ‖ n_h ‖ n_d)     host → puck frames
+k_to_host = HMAC-SHA256(link_key, "pkey" ‖ n_h ‖ n_d)     puck → host frames
+tag       = HMAC-SHA256(k, counter ‖ prefix ‖ body)[:16]
+```
+
+- **When:** the session starts with the frame that answers `Auth` (`Ok`) or `PairConfirm` (`PairDone`). That frame goes out plain; everything after it is sealed. The host starts sealing once it has read it.
+- **`n_h`, `n_d`:** this link's nonces, as in the proofs: `Hello.host_nonce`, and `HelloAck.device_nonce` (or, when the session follows a pairing, `PairChallenge.device_nonce`).
+- **`counter`:** 8 bytes, little-endian. One per direction, starting at 0 with the first sealed frame and adding 1 for each. It isn't sent: both transports deliver bytes in order or not at all, so each side knows it.
+- **Labels:** 4 ASCII bytes, as for the proofs. The keys differ from the proofs (other labels), and the proofs are the only HMAC outputs under `link_key` ever sent.
+- **A wrong tag** (a forged, changed, replayed, reordered or missing frame) is a framing error: the receiver drops the link, answering nothing. So is a frame that should be sealed and isn't: its next 16 bytes are read as its tag.
+- **`Hello` is never sealed.** It starts the link over (as above), ending the sealed session; `HelloAck` comes back plain. This lets a host start again on a transport that has no "new connection" signal (USB CDC, the simulator's serial port). Injecting a `Hello` only resets the link, which tampering does anyway; the new session needs the link key again.
+- **Before the session** (`Hello`, `HelloAck`, `Auth`, `PairBegin`, `PairChallenge`, `PairConfirm`, `GetStatus`) frames are plain. What they carry is either public or protected by the proofs and the SAS (§8).
+
+Implementations: `crypto::DeriveSessionKeys`, `MakeFrameTag`, `protocol::FrameDecoder::RequireTags` and `Client::StartSession` (host); `mn_session_keys`, `mn_frame_tag`, `mn_framer_require_tags` (puck). Known answers, shared by both test suites: `core/tests/pairing_test.cpp` (`SessionKeysAndFrameTagsMatchKnownAnswers`) and `firmware/tests/pairing`.
 
 ## 4. Control messages
 

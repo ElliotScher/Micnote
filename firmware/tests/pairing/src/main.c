@@ -384,3 +384,56 @@ ZTEST(pairing, test_hosts_when_storage_fails)
     zassert_ok(mn_hosts_remove(host_id));
     psa_destroy_key(link);
 }
+
+/* Sealed frames (protocol section 3), against the host's known answers
+ * (core/tests/pairing_test.cpp). The frame is 04 08 01 1a 00:
+ * Frame{req_id 1, get_status {}} with its length prefix. */
+ZTEST(pairing, test_session_tags_match_known_answers)
+{
+    static const uint8_t frame[5] = {0x04, 0x08, 0x01, 0x1a, 0x00};
+    static const uint8_t want_puck_0[16] = {0x72, 0xc4, 0x2b, 0x65, 0xd6, 0xe1, 0x7c, 0x56,
+                                            0x74, 0x80, 0x9e, 0x37, 0x60, 0xfe, 0x9b, 0xaf};
+    static const uint8_t want_puck_1[16] = {0x2c, 0x14, 0x83, 0x5e, 0xa9, 0x10, 0x1e, 0xfb,
+                                            0x0d, 0xb4, 0x66, 0xdc, 0x42, 0x9e, 0xee, 0xa6};
+    static const uint8_t want_host_0[16] = {0x3b, 0x45, 0xf7, 0x8c, 0x48, 0x52, 0x62, 0x08,
+                                            0xfc, 0x0e, 0x2b, 0xe0, 0xbd, 0x0b, 0x46, 0x0c};
+    uint8_t sas[4];
+    uint8_t tag[16];
+    psa_key_id_t to_puck;
+    psa_key_id_t to_host;
+    const psa_key_id_t link = kat_link_key(sas);
+
+    zassert_ok(mn_session_keys(link, n_h, n_d, &to_puck, &to_host));
+    zassert_ok(mn_frame_tag(to_puck, 0, frame, sizeof(frame), tag));
+    zassert_mem_equal(tag, want_puck_0, 16);
+    zassert_ok(mn_frame_tag(to_puck, 1, frame, sizeof(frame), tag));
+    zassert_mem_equal(tag, want_puck_1, 16);
+    zassert_ok(mn_frame_tag(to_host, 0, frame, sizeof(frame), tag));
+    zassert_mem_equal(tag, want_host_0, 16);
+
+    zassert_ok(mn_frame_tag_verify(to_puck, 0, frame, sizeof(frame), want_puck_0));
+    /* A replay (another counter), the other direction, a changed byte. */
+    zassert_equal(mn_frame_tag_verify(to_puck, 1, frame, sizeof(frame), want_puck_0), -EBADMSG);
+    zassert_equal(mn_frame_tag_verify(to_host, 0, frame, sizeof(frame), want_puck_0), -EBADMSG);
+    uint8_t bad[16];
+
+    memcpy(bad, want_puck_0, 16);
+    bad[15] ^= 1;
+    zassert_equal(mn_frame_tag_verify(to_puck, 0, frame, sizeof(frame), bad), -EBADMSG);
+    psa_destroy_key(to_puck);
+    psa_destroy_key(to_host);
+    psa_destroy_key(link);
+}
+
+ZTEST(pairing, test_session_without_a_key_fails)
+{
+    static const uint8_t frame[1] = {0};
+    uint8_t tag[16] = {0};
+    psa_key_id_t to_puck = 1;
+    psa_key_id_t to_host = 1;
+
+    zassert_equal(mn_session_keys(PSA_KEY_ID_NULL, n_h, n_d, &to_puck, &to_host), -EIO);
+    zassert_equal(to_puck, PSA_KEY_ID_NULL);
+    zassert_equal(mn_frame_tag(PSA_KEY_ID_NULL, 0, frame, 1, tag), -EIO);
+    zassert_equal(mn_frame_tag_verify(PSA_KEY_ID_NULL, 0, frame, 1, tag), -EIO);
+}

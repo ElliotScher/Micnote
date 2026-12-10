@@ -138,6 +138,44 @@ bool VerifyProof(const LinkKey &link_key, std::string_view label, const Nonce &n
                         proof.size()) == PSA_SUCCESS;
 }
 
+SessionKeys DeriveSessionKeys(const LinkKey &link_key, const Nonce &n_h, const Nonce &n_d) {
+  return {.to_puck = MakeProof(link_key, kSessionToPuck, n_h, n_d),
+          .to_host = MakeProof(link_key, kSessionToHost, n_h, n_d)};
+}
+
+FrameTag MakeFrameTag(const LinkKey &key, std::uint64_t counter, std::span<const std::byte> frame) {
+  const Key k = HmacKey(key);
+  std::array<std::byte, 8> ctr{};
+  for (std::size_t i = 0; i < ctr.size(); ++i) {
+    ctr.at(i) = static_cast<std::byte>(counter >> (8U * i));
+  }
+  std::array<std::byte, 32> mac{};
+  std::size_t len = 0;
+  psa_mac_operation_t op = PSA_MAC_OPERATION_INIT;
+  // A failure (resource exhaustion only) leaves the tag all zeros, which the
+  // other side refuses, and the link drops.
+  // GCOVR_EXCL_BR_START: with a valid HMAC key none of these calls fail.
+  static_cast<void>(psa_mac_sign_setup(&op, k.id(), PSA_ALG_HMAC(PSA_ALG_SHA_256)) == PSA_SUCCESS &&
+                    psa_mac_update(&op, In(ctr), ctr.size()) == PSA_SUCCESS &&
+                    psa_mac_update(&op, In(frame), frame.size()) == PSA_SUCCESS &&
+                    psa_mac_sign_finish(&op, Out(mac), mac.size(), &len) == PSA_SUCCESS);
+  // GCOVR_EXCL_BR_STOP
+  static_cast<void>(psa_mac_abort(&op));
+  FrameTag tag{};
+  std::ranges::copy(std::span(mac).first(kFrameTagSize), tag.begin());
+  return tag;
+}
+
+bool VerifyFrameTag(const LinkKey &key, std::uint64_t counter, std::span<const std::byte> frame,
+                    std::span<const std::byte, kFrameTagSize> tag) {
+  const FrameTag want = MakeFrameTag(key, counter, frame);
+  unsigned diff = 0;
+  for (std::size_t i = 0; i < kFrameTagSize; ++i) {
+    diff |= std::to_integer<unsigned>(want.at(i) ^ tag[i]);
+  }
+  return diff == 0;
+}
+
 std::string_view SasColorName(std::uint8_t symbol) {
   constexpr std::array<std::string_view, kSasColors> kNames{"red",    "green", "blue",
                                                             "yellow", "cyan",  "magenta"};

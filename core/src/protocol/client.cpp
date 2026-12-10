@@ -57,13 +57,16 @@ Result<std::uint32_t> Client::Send(micnote_v1_Frame &request) {
     next_req_id_ = 1;  // 0 marks unsolicited messages
   }
   // GCOVR_EXCL_STOP
-  const auto bytes = EncodeFrame(request);
+  auto bytes = EncodeFrame(request);
   // GCOVR_EXCL_START: requests are built here from fixed-size fields, so
   // encoding can't fail (strings are NUL-terminated by construction).
   if (!bytes) {
     return Fail(Kind::kProtocol);
   }
   // GCOVR_EXCL_STOP
+  if (tx_) {
+    SealFrame(*bytes, *tx_);
+  }
   if (!link_->Send(*bytes)) {
     return Fail(Kind::kTransport);
   }
@@ -120,8 +123,21 @@ Result<micnote_v1_Frame> Client::Call(micnote_v1_Frame &request, pb_size_t tag,
   return response;
 }
 
+void Client::StartSession(const crypto::LinkKey &link_key, const crypto::Nonce &n_h,
+                          const crypto::Nonce &n_d) {
+  auto keys = crypto::DeriveSessionKeys(link_key, n_h, n_d);
+  tx_ = FrameMac{.key = keys.to_puck, .counter = 0};
+  decoder_.RequireTags(keys.to_host);
+  crypto::Wipe(keys.to_puck);
+  crypto::Wipe(keys.to_host);
+}
+
 Result<micnote_v1_HelloAck> Client::Hello(std::span<const std::byte, 8> host_id,
                                           std::span<const std::byte, 16> host_nonce) {
+  // Hello starts the link over: never sealed, and it ends any session (the
+  // puck's HelloAck comes back plain).
+  tx_.reset();
+  decoder_ = FrameDecoder();
   micnote_v1_Frame f = Request(micnote_v1_Frame_hello_tag);
   f.body.hello.proto_version = kProtoVersion;
   CopyTo(host_id, f.body.hello.host_id);

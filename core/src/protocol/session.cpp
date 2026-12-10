@@ -41,6 +41,7 @@ std::expected<void, AuthError> Authenticate(Client &client, const crypto::Nonce 
       !ok) {
     return std::unexpected(AuthError{.kind = AuthError::Kind::kRefused, .client = ok.error()});
   }
+  client.StartSession(link_key, host_nonce, n_d);
   return {};
 }
 

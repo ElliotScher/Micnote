@@ -81,6 +81,7 @@ static void authenticate(void)
     TEST_ASSERT(mn_pair_proof(link_key, MN_PROOF_HOST, n_h, n_d, req.body.auth.host_proof) == 0,
                 "proof");
     call(micnote_v1_Frame_auth_tag, micnote_v1_Frame_ok_tag, "Auth", 5000);
+    hl_start_session(link_key, n_h, n_d);
 }
 
 static void pair(void)
@@ -104,6 +105,7 @@ static void pair(void)
     req.body.pair_confirm.user_confirmed = true;
     call(micnote_v1_Frame_pair_confirm_tag, micnote_v1_Frame_pair_done_tag, "PairConfirm", 10000);
     TEST_PRINT("host: paired, slot %u", resp.body.pair_done.host_slot);
+    hl_start_session(link_key, n_h, n_d);
 }
 
 /* Fetches one recording, checks this host can decrypt it, and acks it. */

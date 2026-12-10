@@ -187,13 +187,27 @@ class FakePuck : public micnote::transport::Transport {
     closed_ = false;
     out_.clear();
     decoder_ = {};
+    tx_.reset();
     authed_ = false;
   }
 
+  // Whether this link's frames are sealed (the session started).
+  [[nodiscard]] bool sealed() const { return tx_.has_value(); }
+
  private:
   void Queue(const micnote_v1_Frame &f) {
-    const auto bytes = micnote::protocol::EncodeFrame(f).value();
+    auto bytes = micnote::protocol::EncodeFrame(f).value();
+    if (tx_) {
+      micnote::protocol::SealFrame(bytes, *tx_);
+    }
     out_.insert(out_.end(), bytes.begin(), bytes.end());
+  }
+
+  // After the frame that started the session went out unsealed.
+  void Seal(const micnote::crypto::LinkKey &link_key) {
+    const auto keys = micnote::crypto::DeriveSessionKeys(link_key, n_h_, n_d_);
+    tx_ = micnote::protocol::FrameMac{.key = keys.to_host, .counter = 0};
+    decoder_.RequireTags(keys.to_puck);
   }
 
   void Handle(const micnote_v1_Frame &req) {
@@ -347,6 +361,7 @@ class FakePuck : public micnote::transport::Transport {
     }
     authed_ = true;
     Queue(Response(req.req_id, micnote_v1_Frame_ok_tag));
+    Seal(host->second.link_key);
   }
 
   void HandlePairBegin(const micnote_v1_Frame &req) {
@@ -415,6 +430,7 @@ class FakePuck : public micnote::transport::Transport {
     r.body.pair_done.host_slot =
         static_cast<std::uint32_t>(std::distance(hosts.begin(), hosts.find(host_id_)));
     Queue(r);
+    Seal(hosts[host_id_].link_key);
   }
 
   void HandleFetch(const micnote_v1_Frame &req) {
@@ -468,6 +484,7 @@ class FakePuck : public micnote::transport::Transport {
   }
 
   micnote::protocol::FrameDecoder decoder_;
+  std::optional<micnote::protocol::FrameMac> tx_;
   std::deque<std::byte> out_;
   bool closed_ = false;
   std::array<std::byte, 8> host_id_{};

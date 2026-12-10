@@ -1,0 +1,12 @@
+# How main.c receives each fuzz input (as in Zephyr's
+# samples/subsys/debug/fuzz): an otherwise unused interrupt, then a few
+# ticks of simulated time for the link to answer it.
+config ARCH_POSIX_FUZZ_IRQ
+	int "Interrupt that delivers each fuzz input"
+	default 31
+
+config ARCH_POSIX_FUZZ_TICKS
+	int "Ticks to let the link handle one input"
+	default 2
+
+source "Kconfig.zephyr"

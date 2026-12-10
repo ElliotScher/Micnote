@@ -73,6 +73,13 @@ struct mn_link {
     /* PairConfirm{true} came and waits for the button. */
     bool confirm_pending;
     uint32_t confirm_req_id;
+    /* The sealed session (protocol section 3): from Ok to Auth, or
+     * PairDone, every frame but Hello carries a tag. */
+    bool sealed;
+    psa_key_id_t rx_key; /* the host's frames */
+    psa_key_id_t tx_key; /* ours */
+    uint64_t rx_count;
+    uint64_t tx_count;
 };
 
 void mn_link_init(struct mn_link *l, const struct mn_link_config *cfg, mn_link_send_fn send,
@@ -93,7 +100,8 @@ int mn_link_pair_press(struct mn_link *l);
  * waiting PairConfirm gets Error{BAD_STATE}. Returns 0 or a send error. */
 int mn_link_pair_cancel(struct mn_link *l);
 
-/* Call when the link goes away: destroys a pairing's keys. */
+/* Call when the link goes away: destroys a pairing's and the session's
+ * keys. */
 void mn_link_close(struct mn_link *l);
 
 #endif /* MICNOTE_PROTO_LINK_DISPATCH_H_ */

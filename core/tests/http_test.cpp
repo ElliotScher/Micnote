@@ -232,7 +232,15 @@ TEST(CurlClient, Failures) {
   }
   EXPECT_EQ(client.Post(To("http://127.0.0.1:" + std::to_string(port)), {}).error(),
             http::Error::kConnect);
-  EXPECT_EQ(client.Post(To("ftp://127.0.0.1/x"), {}).error(), http::Error::kOther);
+  EXPECT_EQ(client.Post(To("https://127.0.0.1:" + std::to_string(port)), {}).error(),
+            http::Error::kConnect);
+  // Only https, or plain http to this computer: refused before connecting
+  // (security review F-4).
+  for (const char *url :
+       {"ftp://127.0.0.1/x", "http://example.com/", "http://127.0.0.1.example.com/",
+        "http://localhost@example.com/", "http://[2001:db8::1]/", "example.com"}) {
+    EXPECT_EQ(client.Post(To(url), {}).error(), http::Error::kTls) << url;
+  }
 
   MockServer silent({});  // holds every connection without answering
   const auto start = std::chrono::steady_clock::now();

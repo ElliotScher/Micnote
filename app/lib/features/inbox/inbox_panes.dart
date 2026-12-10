@@ -39,23 +39,31 @@ class _RecordingListState extends ConsumerState<RecordingList> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-          child: SearchBar(
-            controller: _text,
-            hintText: 'Search what was said',
-            leading: const Icon(Icons.search),
-            elevation: const WidgetStatePropertyAll(0),
-            trailing: [
-              if (searching)
-                IconButton(
-                  tooltip: 'Clear',
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    _text.clear();
-                    ref.read(searchTextProvider.notifier).set('');
-                  },
-                ),
-            ],
-            onChanged: (t) => ref.read(searchTextProvider.notifier).set(t),
+          // SearchBar wraps its field in a tappable area with no name of its
+          // own; merged, a screen reader finds one field, named.
+          child: MergeSemantics(
+            child: Semantics(
+              label: 'Search what was said',
+              child: SearchBar(
+                controller: _text,
+                textInputAction: TextInputAction.search,
+                hintText: 'Search what was said',
+                leading: const Icon(Icons.search),
+                elevation: const WidgetStatePropertyAll(0),
+                trailing: [
+                  if (searching)
+                    IconButton(
+                      tooltip: 'Clear',
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        _text.clear();
+                        ref.read(searchTextProvider.notifier).set('');
+                      },
+                    ),
+                ],
+                onChanged: (t) => ref.read(searchTextProvider.notifier).set(t),
+              ),
+            ),
           ),
         ),
         Expanded(
@@ -184,29 +192,37 @@ class TranscriptPane extends ConsumerWidget {
                   icon: Icons.hourglass_empty,
                   text: 'Not transcribed yet.',
                 )
-              : ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    for (final s
-                        in (t['segments'] as List<Object?>)
-                            .cast<Map<String, Object?>>())
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: 56,
-                              child: Text(
-                                _clock(s['start_ms'] as int),
-                                style: Theme.of(context).textTheme.labelSmall,
-                              ),
+              // One selection over the whole transcript, so a passage can be
+              // copied across lines; each line is read out as time, then text.
+              : SelectionArea(
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      for (final s
+                          in (t['segments'] as List<Object?>)
+                              .cast<Map<String, Object?>>())
+                        MergeSemantics(
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: 56,
+                                  child: Text(
+                                    _clock(s['start_ms'] as int),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall,
+                                  ),
+                                ),
+                                Expanded(child: Text('${s['text']}')),
+                              ],
                             ),
-                            Expanded(child: SelectableText('${s['text']}')),
-                          ],
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
         );
   }

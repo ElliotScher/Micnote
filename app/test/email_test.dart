@@ -29,6 +29,8 @@ import 'package:micnote/features/settings/email_accounts_section.dart';
 import 'package:micnote/state/providers.dart';
 import 'package:micnote_core/micnote_core.dart';
 
+import 'a11y.dart';
+
 /// Settings in memory; nothing else.
 class SettingsCore implements CoreClient {
   final settings = <String, Object?>{};
@@ -1122,6 +1124,7 @@ void main() {
       expect(find.textContaining('Numbers.'), findsOneWidget);
       expect(find.text('plan.txt (8 B)'), findsOneWidget);
       expect(find.byType(Divider), findsNWidgets(2));
+      await checkAccessibility(tester);
       // No Cc, no Bcc, no files: none shown.
       await show({...good, 'cc': <String>[]});
       expect(find.textContaining('Cc:'), findsNothing);
@@ -1574,6 +1577,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await checkAccessibility(tester);
       expect(find.text('Work: me@x.example'), findsOneWidget);
       expect(find.text('Still needed'), findsNWidgets(2));
       final to = find.widgetWithText(TextField, 'To');

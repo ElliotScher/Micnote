@@ -278,6 +278,8 @@ Every document opens with a short plain-language summary, then goes into full de
 | [Testing and coverage](docs/testing.md) | The 100% coverage rule, how each part is tested, and how to check it |
 | [Protocol](docs/protocol.md) | Exactly how the puck and the app talk |
 | [Threat model](docs/threat-model.md) | What's protected, from whom, and how |
+| [Security policy](SECURITY.md) | How to report a security problem privately, and what happens next |
+| [Releasing](docs/releasing.md) | The signing keys, who holds them, and the release checklist |
 | [Action schema](docs/action-schema.md) | What an action draft looks like |
 | [Stage 2 measurements](docs/measurements/stage2.md) | How accurate and fast speech recognition is |
 | [Stage 3 measurements](docs/measurements/stage3.md) | How well local language models draft actions |

@@ -2,9 +2,15 @@
 // will happen, exactly; warnings to look at twice; then Confirm, or for a
 // high-risk action, a button held down. A send window counts down with
 // Undo, and the sheet ends on what happened.
+//
+// Keyboard (stage 4 PR 7): Ctrl+Enter (⌘+Enter on Apple) confirms; for a
+// high-risk action it has to be held, like the button. Esc goes back while
+// reviewing, is Undo in the send window, and closes the sheet at the end.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:micnote_core/micnote_core.dart';
 
 import 'action.dart';
@@ -35,6 +41,15 @@ class ConfirmSheet extends StatefulWidget {
   final ActionView action;
   final ActionTools tools;
 
+  /// Whether the shortcut uses ⌘ rather than Ctrl.
+  static bool get apple => switch (defaultTargetPlatform) {
+    TargetPlatform.macOS || TargetPlatform.iOS => true,
+    _ => false,
+  };
+
+  /// What the confirm shortcut is called on this platform.
+  static String get shortcutName => apple ? '⌘+Enter' : 'Ctrl+Enter';
+
   @override
   State<ConfirmSheet> createState() => _ConfirmSheetState();
 }
@@ -48,6 +63,53 @@ class _ConfirmSheetState extends State<ConfirmSheet> {
   Duration _left = Duration.zero;
   Completer<bool>? _window;
   Timer? _tick;
+  final _hold = GlobalKey<HoldToConfirmButtonState>();
+  // Ctrl/⌘+Enter went down on a high-risk action: the hold is on until
+  // Enter comes up.
+  bool _keyHold = false;
+
+  static bool _enter(KeyEvent e) =>
+      e.logicalKey == LogicalKeyboardKey.enter ||
+      e.logicalKey == LogicalKeyboardKey.numpadEnter;
+
+  KeyEventResult _key(FocusNode _, KeyEvent e) {
+    if (_keyHold && e is KeyUpEvent && _enter(e)) {
+      _keyHold = false;
+      _hold.currentState?.stop();
+      return KeyEventResult.handled;
+    }
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final keys = HardwareKeyboard.instance;
+    final modifier = ConfirmSheet.apple
+        ? keys.isMetaPressed
+        : keys.isControlPressed;
+    if (_enter(e) && modifier) {
+      if (_phase != _Phase.review || _connector == null) {
+        return KeyEventResult.ignored;
+      }
+      if (_hold.currentState case final hold?) {
+        _keyHold = true;
+        hold.start();
+      } else {
+        _go();
+      }
+      return KeyEventResult.handled;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.escape) {
+      switch (_phase) {
+        case _Phase.review:
+          _cancel();
+        case _Phase.window:
+          _recall();
+        case _Phase.finished:
+          Navigator.of(context).pop(_action);
+        case _Phase.running:
+          return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   @override
   void dispose() {
@@ -88,6 +150,18 @@ class _ConfirmSheetState extends State<ConfirmSheet> {
     if (_window case final w? when !w.isCompleted) w.complete(false);
   }
 
+  // A high-risk action: held, then unlocked if the app lock is on.
+  Future<void> _goHigh() async {
+    final what = '${_action.connector}.${_action.type}';
+    if (!await widget.tools.unlock(context, 'Confirm $what')) {
+      if (mounted) {
+        setState(() => _message = "Not done: Micnote wasn't unlocked.");
+      }
+      return;
+    }
+    await _go();
+  }
+
   Future<void> _go() async {
     setState(() => _phase = _Phase.running);
     try {
@@ -118,102 +192,112 @@ class _ConfirmSheetState extends State<ConfirmSheet> {
     final theme = Theme.of(context);
     final risk = _action.risk ?? Risk.high; // unknown: the careful choice
     final verb = _action.type.startsWith('send') ? 'send' : 'confirm';
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text("You're about to:", style: theme.textTheme.labelLarge),
-            const SizedBox(height: 8),
-            if (_connector == null)
-              Text(
-                "This app can't do ${_action.connector} actions yet.",
-                style: TextStyle(color: theme.colorScheme.error),
-              )
-            else
-              FutureBuilder<ConfirmPreview>(
-                future: _preview,
-                builder: (context, snap) {
-                  if (snap.hasError) {
-                    return Text("Couldn't show it: ${snap.error}");
-                  }
-                  final p = snap.data;
-                  if (p == null) return const LinearProgressIndicator();
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(p.headline, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 12),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 320),
-                        child: SingleChildScrollView(child: p.body),
-                      ),
-                      for (final w in p.warnings)
-                        ListTile(
-                          dense: true,
-                          leading: Icon(
-                            Icons.warning_amber,
-                            color: theme.colorScheme.error,
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _key,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text("You're about to:", style: theme.textTheme.labelLarge),
+              const SizedBox(height: 8),
+              if (_connector == null)
+                Text(
+                  "This app can't do ${_action.connector} actions yet.",
+                  style: TextStyle(color: theme.colorScheme.error),
+                )
+              else
+                FutureBuilder<ConfirmPreview>(
+                  future: _preview,
+                  builder: (context, snap) {
+                    if (snap.hasError) {
+                      return Text("Couldn't show it: ${snap.error}");
+                    }
+                    final p = snap.data;
+                    if (p == null) return const LinearProgressIndicator();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(p.headline, style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 12),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 320),
+                          child: SingleChildScrollView(child: p.body),
+                        ),
+                        for (final w in p.warnings)
+                          ListTile(
+                            dense: true,
+                            leading: Icon(
+                              Icons.warning_amber,
+                              color: theme.colorScheme.error,
+                            ),
+                            title: Text(w),
                           ),
-                          title: Text(w),
+                      ],
+                    );
+                  },
+                ),
+              const SizedBox(height: 16),
+              ...switch (_phase) {
+                _Phase.review => [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(onPressed: _cancel, child: const Text('Back')),
+                      const SizedBox(width: 12),
+                      if (_connector != null)
+                        Tooltip(
+                          message: risk == Risk.high
+                              ? 'Or hold ${ConfirmSheet.shortcutName}'
+                              : ConfirmSheet.shortcutName,
+                          child: risk == Risk.high
+                              ? HoldToConfirmButton(
+                                  key: _hold,
+                                  label: 'Hold to $verb',
+                                  onConfirmed: _goHigh,
+                                )
+                              : FilledButton(
+                                  onPressed: _go,
+                                  child: const Text('Confirm'),
+                                ),
                         ),
                     ],
-                  );
-                },
-              ),
-            const SizedBox(height: 16),
-            ...switch (_phase) {
-              _Phase.review => [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(onPressed: _cancel, child: const Text('Back')),
-                    const SizedBox(width: 12),
-                    if (_connector != null)
-                      risk == Risk.high
-                          ? HoldToConfirmButton(
-                              label: 'Hold to $verb',
-                              onConfirmed: _go,
-                            )
-                          : FilledButton(
-                              onPressed: _go,
-                              child: const Text('Confirm'),
-                            ),
-                  ],
-                ),
-                if (_message.isNotEmpty)
-                  Text(
-                    _message,
-                    style: TextStyle(color: theme.colorScheme.error),
                   ),
-              ],
-              _Phase.window => [
-                Row(
-                  children: [
-                    Expanded(child: Text('Sending in ${_left.inSeconds} s…')),
-                    FilledButton.tonal(
-                      onPressed: _recall,
-                      child: const Text('Undo'),
+                  if (_message.isNotEmpty)
+                    Text(
+                      _message,
+                      style: TextStyle(color: theme.colorScheme.error),
                     ),
-                  ],
-                ),
-              ],
-              _Phase.running => [const LinearProgressIndicator()],
-              _Phase.finished => [
-                Text(_message),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(context).pop(_action),
-                    child: const Text('Close'),
+                ],
+                _Phase.window => [
+                  Row(
+                    children: [
+                      Expanded(child: Text('Sending in ${_left.inSeconds} s…')),
+                      FilledButton.tonal(
+                        onPressed: _recall,
+                        child: const Text('Undo'),
+                      ),
+                    ],
                   ),
-                ),
-              ],
-            },
-          ],
+                ],
+                _Phase.running => [const LinearProgressIndicator()],
+                _Phase.finished => [
+                  Text(_message),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton(
+                      onPressed: () => Navigator.of(context).pop(_action),
+                      child: const Text('Close'),
+                    ),
+                  ),
+                ],
+              },
+            ],
+          ),
         ),
       ),
     );

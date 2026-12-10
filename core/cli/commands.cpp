@@ -351,6 +351,8 @@ int Pair(const Options &opts, const Env &env) {
     *env.err << std::format("micnote-cli: pairing not confirmed: {}\n", Describe(slot.error()));
     return kFailed;
   }
+  // PairDone started the session: anything more on this link is sealed.
+  client.StartSession(pairing->link_key, link->n_h, DeviceNonce(challenge->device_nonce));
   const std::string link_name = LinkName(device_id);
   if (!link->keys.store->Set(link_name, pairing->link_key)) {
     *env.err << std::format("micnote-cli: paired, but can't write {}; pair again\n",

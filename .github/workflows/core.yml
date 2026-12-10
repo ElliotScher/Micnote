@@ -66,6 +66,8 @@ jobs:
           - { name: windows msvc, os: windows-latest, preset: windows-msvc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev ${{ matrix.apt }}
@@ -107,6 +109,8 @@ jobs:
       CXX: clang++-20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev clang-20 libclang-rt-20-dev
       - name: ASan + UBSan tests
         run: |
@@ -138,6 +142,8 @@ jobs:
       ASR_MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev libcurl4-openssl-dev
       # The language model the tests plan with, as the manifest pins it.
       - id: llm
@@ -206,6 +212,8 @@ jobs:
       MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev libcurl4-openssl-dev ${{ matrix.apt }}
@@ -247,6 +255,8 @@ jobs:
       CXX: clang++-20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libsecret-1-dev libcurl4-openssl-dev clang-20 clang-tidy-20 clang-format-20
       - name: clang-format
         run: git ls-files 'core/*.c' 'core/*.cpp' 'core/*.h' 'core/*.hpp' | xargs clang-format-20 --dry-run --Werror

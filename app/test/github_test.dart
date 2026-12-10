@@ -30,6 +30,8 @@ import 'package:micnote/features/settings/github_section.dart';
 import 'package:micnote/state/providers.dart';
 import 'package:micnote_core/micnote_core.dart';
 
+import 'a11y.dart';
+
 http.Response jsonResponse(
   Object? body, [
   int status = 200,
@@ -1103,6 +1105,8 @@ void main() {
         'assignees': ['ann'],
         'milestone': 2,
       });
+      await tester.pumpAndSettle();
+      await checkAccessibility(tester);
       expect(p.headline, 'File an issue in me/proj');
       expect(p.warnings, ['GitHub tells ann they were assigned.']);
       expect(find.text('Crash'), findsOneWidget);
@@ -1312,6 +1316,7 @@ void main() {
       await tester.tap(find.text('open'));
       if (settle) {
         await tester.pumpAndSettle();
+        await checkAccessibility(tester);
       } else {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
@@ -1791,6 +1796,7 @@ void main() {
     testWidgets('a build without GitHub says so', (tester) async {
       await pump(tester, gh: FakeGitHub());
       await tester.pumpAndSettle();
+      await checkAccessibility(tester);
       expect(find.text('No GitHub account connected yet.'), findsOneWidget);
       expect(find.textContaining("isn't set up in this build"), findsOneWidget);
       expect(

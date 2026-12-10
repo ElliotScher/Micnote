@@ -8,11 +8,13 @@ import 'dart:typed_data';
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:micnote/connectors/browser_signin.dart';
 import 'package:micnote/connectors/credentials.dart';
 import 'package:micnote/connectors/email/email_connector.dart';
 import 'package:micnote/core/secure_secret_store.dart';
+import 'package:micnote/features/settings/model_downloads.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
@@ -34,6 +36,14 @@ class FakeFileSelector extends Fake
     with MockPlatformInterfaceMixin
     implements FileSelectorPlatform {
   List<XFile> picked = [];
+  XFile? pickedOne;
+
+  @override
+  Future<XFile?> openFile({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => pickedOne;
 
   @override
   Future<List<XFile>> openFiles({
@@ -53,6 +63,17 @@ void main() {
     expect(await pickWithDialog(), ['/home/me/q3.pdf', '/home/me/notes.txt']);
     selector.picked = [];
     expect(await pickWithDialog(), isEmpty, reason: 'cancelled');
+  });
+
+  test('a model file the user has: the system dialog, one file', () async {
+    final selector = FakeFileSelector()..pickedOne = XFile('/home/me/q.gguf');
+    FileSelectorPlatform.instance = selector;
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final pick = container.read(modelFilePickerProvider);
+    expect(await pick(), '/home/me/q.gguf');
+    selector.pickedOne = null;
+    expect(await pick(), isNull, reason: 'cancelled');
   });
 
   test('the core\'s secrets: only the app\'s own entries, base64', () async {

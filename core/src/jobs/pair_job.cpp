@@ -131,6 +131,8 @@ JobResult RunPair(JobContext &ctx, const PairDeps &deps) {
     return Fail(Why("Confirming on the puck", slot.error()) +
                 ": press its button while the colours show");
   }
+  // PairDone started the session: anything more on this link is sealed.
+  client.StartSession(pairing->link_key, n_h, n_d);
   const bool kept =
       static_cast<bool>(deps.secrets->Set(secrets::LinkKeyName(device_hex), pairing->link_key));
   crypto::Wipe(pairing->link_key);

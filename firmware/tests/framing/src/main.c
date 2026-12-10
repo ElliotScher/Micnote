@@ -83,7 +83,8 @@ ZTEST(framing, test_largest_frame_has_two_byte_prefix)
     full_chunk_frame(&sent);
     const size_t n = encode(&sent, wire, sizeof(wire));
 
-    zassert_equal(n, MN_FRAME_MAX_WIRE);
+    /* MN_FRAME_MAX_WIRE leaves room for a sealed frame's tag. */
+    zassert_equal(n, MN_FRAME_MAX_WIRE - MN_FRAME_TAG_SIZE);
     zassert_equal(mn_framer_push(&framer, wire, n), n);
     zassert_equal(mn_framer_next(&framer, &frame), 1);
     zassert_equal(frame.req_id, UINT32_MAX);
@@ -233,4 +234,100 @@ ZTEST(framing, test_encode_rejects_small_buffer)
     uint8_t small[4];
 
     zassert_equal(mn_frame_encode(&sent, small, sizeof(small)), -EINVAL);
+}
+
+/* ---- sealed frames (protocol section 3) ---------------------------------- */
+
+/* A stand-in for the dispatcher's HMAC check: a tag is right if every byte
+ * is the frame's length. Counts its calls. */
+static int checks;
+
+static int fake_check(void *ctx, const uint8_t *f, size_t len, const uint8_t tag[MN_FRAME_TAG_SIZE])
+{
+    ARG_UNUSED(ctx);
+    ARG_UNUSED(f);
+    checks++;
+    for (size_t i = 0; i < MN_FRAME_TAG_SIZE; i++) {
+        if (tag[i] != (uint8_t)len) {
+            return -EBADMSG;
+        }
+    }
+    return 0;
+}
+
+static size_t sealed(const micnote_v1_Frame *f, uint8_t *buf)
+{
+    const size_t n = encode(f, buf, MN_FRAME_MAX_WIRE);
+
+    memset(&buf[n], (int)(uint8_t)n, MN_FRAME_TAG_SIZE);
+    return n + MN_FRAME_TAG_SIZE;
+}
+
+ZTEST(framing, test_sealed_frames_a_byte_at_a_time)
+{
+    checks = 0;
+    mn_framer_require_tags(&framer, fake_check, NULL);
+    set_time_frame(&sent, 1, 100);
+    size_t n = sealed(&sent, wire);
+
+    set_time_frame(&sent, 2, 200);
+    n += sealed(&sent, &wire[n]);
+    int got = 0;
+
+    for (size_t i = 0; i < n; i++) {
+        zassert_equal(mn_framer_push(&framer, &wire[i], 1), 1);
+        int r;
+
+        while ((r = mn_framer_next(&framer, &frame)) == 1) {
+            got++;
+            assert_set_time(&frame, (uint32_t)got, 100U * (uint64_t)got);
+        }
+        zassert_equal(r, 0);
+    }
+    zassert_equal(got, 2);
+    zassert_equal(checks, 2);
+    zassert_equal(framer.len, 0);
+}
+
+ZTEST(framing, test_sealed_frame_with_a_wrong_tag_is_refused)
+{
+    mn_framer_require_tags(&framer, fake_check, NULL);
+    set_time_frame(&sent, 1, 100);
+    const size_t n = sealed(&sent, wire);
+
+    wire[n - 1] ^= 1;
+    zassert_equal(mn_framer_push(&framer, wire, n), n);
+    zassert_equal(mn_framer_next(&framer, &frame), -EACCES);
+    /* Sticky, like every framing error. */
+    zassert_equal(mn_framer_next(&framer, &frame), -EACCES);
+}
+
+ZTEST(framing, test_hello_is_never_sealed)
+{
+    checks = 0;
+    mn_framer_require_tags(&framer, fake_check, NULL);
+    memset(&sent, 0, sizeof(sent));
+    sent.req_id = 1;
+    sent.which_body = micnote_v1_Frame_hello_tag;
+    sent.body.hello.proto_version = 1;
+    size_t n = encode(&sent, wire, sizeof(wire));
+
+    /* A sealed frame right behind it is still checked. */
+    set_time_frame(&sent, 2, 200);
+    n += sealed(&sent, &wire[n]);
+    zassert_equal(mn_framer_push(&framer, wire, n), n);
+    zassert_equal(mn_framer_next(&framer, &frame), 1);
+    zassert_equal(frame.which_body, micnote_v1_Frame_hello_tag);
+    zassert_equal(checks, 0);
+    zassert_equal(mn_framer_next(&framer, &frame), 1);
+    assert_set_time(&frame, 2, 200);
+    zassert_equal(checks, 1);
+
+    /* Tags no longer required: a plain frame decodes. */
+    mn_framer_require_tags(&framer, NULL, NULL);
+    set_time_frame(&sent, 3, 300);
+    n = encode(&sent, wire, sizeof(wire));
+    zassert_equal(mn_framer_push(&framer, wire, n), n);
+    zassert_equal(mn_framer_next(&framer, &frame), 1);
+    assert_set_time(&frame, 3, 300);
 }

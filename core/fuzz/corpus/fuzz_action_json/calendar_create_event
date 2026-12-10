@@ -1,0 +1,1 @@
+{"connector": "calendar", "type": "create_event", "schema_version": 1, "params": {"title": "Budget review", "start": "2026-11-27T10:00:00-05:00", "end": "2026-11-27T11:00:00-05:00", "attendees": ["jeff@example.com"], "location": "Room 4"}, "rationale": "Said in the memo.", "confidence": 0.9, "missing_fields": []}

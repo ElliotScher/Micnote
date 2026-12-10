@@ -8,6 +8,8 @@
 
 #include <zephyr/bluetooth/conn.h>
 
+#include <psa/crypto.h>
+
 #include "micnote.pb.h"
 
 void puck_main(void);
@@ -42,6 +44,10 @@ int hl_open(struct bt_conn *conn, enum hl_transport t, uint16_t psm);
 int hl_call(micnote_v1_Frame *req, micnote_v1_Frame *resp, uint32_t timeout_ms);
 /* The next frame answering the last request (for Fetch's Chunk stream). */
 int hl_next(micnote_v1_Frame *resp, uint32_t timeout_ms);
+/* After Ok to Auth, or PairDone: every frame from now on is sealed with
+ * keys from the link key and this link's nonces (protocol section 3). A
+ * Hello, or a new stream, ends it. */
+void hl_start_session(psa_key_id_t link_key, const uint8_t n_h[16], const uint8_t n_d[16]);
 /* Bytes received since the stream opened. */
 size_t hl_rx_bytes(void);
 /* The last connection parameters the puck asked for and got (units of

@@ -10,6 +10,14 @@ void mn_framer_init(struct mn_framer *f)
 {
     f->len = 0;
     f->err = 0;
+    f->check = NULL;
+    f->check_ctx = NULL;
+}
+
+void mn_framer_require_tags(struct mn_framer *f, mn_frame_check_fn check, void *ctx)
+{
+    f->check = check;
+    f->check_ctx = ctx;
 }
 
 size_t mn_framer_push(struct mn_framer *f, const uint8_t *data, size_t n)
@@ -71,8 +79,22 @@ int mn_framer_next(struct mn_framer *f, micnote_v1_Frame *out)
         return fail(f, -EBADMSG);
     }
 
+    /* A sealed frame's tag follows it; a Hello never has one. Decoding
+     * first tells the two apart; nothing decoded is used before the tag
+     * checks out. */
+    size_t used = prefix + length;
+
+    if (f->check != NULL && out->which_body != micnote_v1_Frame_hello_tag) {
+        if (f->len - used < MN_FRAME_TAG_SIZE) {
+            return 0; /* decoded again once the tag is in */
+        }
+        if (f->check(f->check_ctx, f->buf, used, &f->buf[used]) != 0) {
+            return fail(f, -EACCES);
+        }
+        used += MN_FRAME_TAG_SIZE;
+    }
+
     /* Keep whatever follows this frame for the next call. */
-    const size_t used = prefix + length;
 
     memmove(f->buf, &f->buf[used], f->len - used);
     f->len -= used;

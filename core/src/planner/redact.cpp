@@ -87,6 +87,19 @@ std::size_t PhoneEnd(std::string_view s, std::size_t i) {
   return j;
 }
 
+// Whether s[b, e) overlaps a placeholder. By the time terms are matched,
+// every "[" in the text began one: the user's own brackets became
+// parentheses. Without this a term such as "EMAIL_1" would swallow
+// "[EMAIL_1]", and the address could never be restored.
+bool InPlaceholder(std::string_view s, std::size_t b, std::size_t e) {
+  const std::string_view span = s.substr(b, e - b);
+  if (span.find_first_of("[]") != std::string_view::npos) {
+    return true;
+  }
+  const std::size_t open = s.rfind('[', b);
+  return open != std::string_view::npos && s.find(']', open) >= e;
+}
+
 bool LocalChar(char c) {
   return Alnum(c) || c == '.' || c == '_' || c == '%' || c == '+' || c == '-';
 }
@@ -306,7 +319,8 @@ std::string Redactor::Redact(std::string_view text) {
       std::size_t p = 0;
       while ((p = lowered_s.find(lowered_t, p)) != std::string::npos) {
         const std::size_t e = p + lowered_t.size();
-        const bool whole = (p == 0 || !WordChar(s[p - 1])) && (e == s.size() || !WordChar(s[e]));
+        const bool whole = (p == 0 || !WordChar(s[p - 1])) && (e == s.size() || !WordChar(s[e])) &&
+                           !InPlaceholder(s, p, e);
         if (whole) {
           out.append(s, done, p - done);
           out += Placeholder(kind, term);

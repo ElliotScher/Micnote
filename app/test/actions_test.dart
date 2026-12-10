@@ -3,19 +3,26 @@
 // a scripted connector.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:micnote/actions/action.dart';
 import 'package:micnote/actions/action_card.dart';
 import 'package:micnote/actions/action_editor.dart';
+import 'package:micnote/actions/confirm_sheet.dart';
 import 'package:micnote/actions/connector.dart';
 import 'package:micnote/actions/hold_button.dart';
 import 'package:micnote/actions/providers.dart';
 import 'package:micnote/actions/registry.dart';
 import 'package:micnote/actions/runner.dart';
+import 'package:micnote/security/app_lock.dart';
+import 'package:micnote/security/lock_ui.dart';
 import 'package:micnote/state/providers.dart';
 import 'package:micnote_core/micnote_core.dart';
+
+import 'a11y.dart';
 
 /// The core's moves, as in lifecycle.cpp.
 const _edges = {
@@ -80,6 +87,9 @@ class LifeCore implements CoreClient {
   @override
   Stream<Map<String, Object?>> get events => _events.stream;
 
+  /// The `app.lock` setting.
+  String? lockSetting;
+
   @override
   Future<Map<String, Object?>> call(
     String method, [
@@ -115,6 +125,8 @@ class LifeCore implements CoreClient {
         action = {...action, 'state': to, 'revision': rev, 'last_run': run};
         _events.add({'type': 'action.changed', 'action': 1, 'state': to});
         return {...action};
+      case 'settings.get@1': // the app lock: off, unless a test says
+        return {'key': params['key'], 'value': lockSetting};
       case 'planner.lookups@1':
       case 'planner.register_connector@1':
       case 'planner.fetch_result@1':
@@ -393,8 +405,10 @@ void main() {
       Duration? window,
       bool registered = true,
       FakeConnector? connector,
+      String? lock,
+      SystemAuth? system,
     }) async {
-      final core = LifeCore(state: state, risk: risk);
+      final core = LifeCore(state: state, risk: risk)..lockSetting = lock;
       final fake = connector ?? FakeConnector(window: window);
       await tester.pumpWidget(
         ProviderScope(
@@ -403,6 +417,7 @@ void main() {
             connectorsProvider.overrideWith(
               (ref) async => registered ? [fake] : const <Connector>[],
             ),
+            if (system != null) systemAuthProvider.overrideWithValue(system),
           ],
           child: MaterialApp(
             home: Scaffold(
@@ -466,6 +481,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Do the thing: Hello'), findsOneWidget);
       expect(find.text('not in your contacts'), findsOneWidget);
+      await checkAccessibility(tester);
       await tester.tap(find.text('Confirm'));
       await tester.pumpAndSettle();
       expect(find.text('Done.'), findsOneWidget);
@@ -482,10 +498,47 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Confirm'), findsNothing);
       expect(find.byType(HoldToConfirmButton), findsOneWidget);
+      await checkAccessibility(tester);
       await tester.tap(find.text('Back'));
       await tester.pumpAndSettle();
       expect(core.moves, ['confirm', 'cancel']);
       expect(core.action['state'], 'editing');
+    });
+
+    testWidgets('high risk with the lock on: unlocked first, or not done', (
+      tester,
+    ) async {
+      final system = _System();
+      final (core, fake) = await pumpCard(
+        tester,
+        risk: 'high',
+        lock: 'system',
+        system: system,
+      );
+      Future<void> hold() async {
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        final g = await tester.startGesture(
+          tester.getCenter(find.byType(HoldToConfirmButton)),
+        );
+        for (var i = 0; i < 17; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await g.up();
+        await tester.pumpAndSettle();
+      }
+
+      await hold();
+      expect(system.asked, ['Confirm fake.do_thing']);
+      expect(find.text("Not done: Micnote wasn't unlocked."), findsOneWidget);
+      expect(fake.ran, isEmpty);
+      await tester.tap(find.text('Back'));
+      await tester.pumpAndSettle();
+      system.says = true;
+      await hold();
+      expect(find.text('Done.'), findsOneWidget);
+      expect(fake.ran, [1]);
+      expect(core.action['state'], 'done');
     });
 
     testWidgets('the send window counts down, and Undo recalls it', (
@@ -788,6 +841,186 @@ void main() {
       expect(core.moves, ['confirm', 'wait', 'recall']);
     });
 
+    group('keyboard', () {
+      Future<void> ctrlEnter(WidgetTester tester, {bool up = true}) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        if (up) await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      }
+
+      testWidgets('Ctrl+Enter confirms; Esc closes at the end', (tester) async {
+        final (core, fake) = await pumpCard(tester);
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Ctrl+Enter'), findsOneWidget);
+        // Enter alone, or another key with Ctrl, does nothing.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+        await tester.pumpAndSettle();
+        expect(fake.ran, isEmpty);
+        await ctrlEnter(tester);
+        await tester.pumpAndSettle();
+        expect(find.text('Done.'), findsOneWidget);
+        expect(fake.ran, [1]);
+        // Done: Ctrl+Enter again does nothing; Esc closes.
+        await ctrlEnter(tester);
+        await tester.pumpAndSettle();
+        expect(fake.ran, [1]);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Done.'), findsNothing);
+        expect(core.action['state'], 'done');
+      });
+
+      testWidgets('high risk: Ctrl+Enter has to be held', (tester) async {
+        final (_, fake) = await pumpCard(tester, risk: 'high');
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Or hold Ctrl+Enter'), findsOneWidget);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter); // too soon
+        await tester.pumpAndSettle();
+        expect(fake.ran, isEmpty);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        for (var i = 0; i < 17; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('Done.'), findsOneWidget);
+        // Letting go after the sheet moved on is harmless.
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(fake.ran, [1]);
+      });
+
+      testWidgets('Esc goes back while reviewing, and is Undo in the window', (
+        tester,
+      ) async {
+        final (core, fake) = await pumpCard(
+          tester,
+          window: const Duration(seconds: 3),
+        );
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(core.moves, ['confirm', 'cancel']);
+        expect(core.action['state'], 'editing');
+
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        await ctrlEnter(tester);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Sending in 3 s…'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Not sent: you pressed Undo.'), findsOneWidget);
+        expect(fake.ran, isEmpty);
+      });
+
+      testWidgets('Esc while it runs does nothing', (tester) async {
+        final hold = Completer<void>();
+        final (_, fake) = await pumpCard(
+          tester,
+          connector: FakeConnector()..hold = hold,
+        );
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        await ctrlEnter(tester);
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        hold.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Done.'), findsOneWidget);
+        expect(fake.ran, [1]);
+      });
+
+      testWidgets('no connector: Ctrl+Enter does nothing', (tester) async {
+        await pumpCard(tester, registered: false);
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        await ctrlEnter(tester);
+        await tester.pumpAndSettle();
+        expect(find.text("This app can't do fake actions yet."), findsOne);
+      });
+
+      testWidgets('on Apple platforms it is ⌘+Enter', (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        try {
+          final (_, fake) = await pumpCard(tester);
+          await tester.tap(find.text('Review'));
+          await tester.pumpAndSettle();
+          expect(ConfirmSheet.shortcutName, '⌘+Enter');
+          expect(find.byTooltip('⌘+Enter'), findsOneWidget);
+          await ctrlEnter(tester); // Ctrl isn't it there
+          await tester.pumpAndSettle();
+          expect(fake.ran, isEmpty);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+          await tester.pumpAndSettle();
+          expect(fake.ran, [1]);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+
+      testWidgets('the hold button: Tab to it, hold Space', (tester) async {
+        var confirmed = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  const TextField(),
+                  HoldToConfirmButton(
+                    label: 'Hold to send',
+                    onConfirmed: () => confirmed++,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byType(TextField));
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        // Other keys aren't the button's.
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space); // too soon
+        await tester.pumpAndSettle();
+        expect(confirmed, 0);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        for (var i = 0; i < 17; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          // The key repeating while held.
+          await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+        }
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(confirmed, 1);
+        // Focus moving away mid-hold lets go.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byType(TextField));
+        await tester.pump(const Duration(seconds: 2));
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(confirmed, 1);
+      });
+    });
+
     testWidgets('a hold the system cancels does not confirm', (tester) async {
       var confirmed = 0;
       await tester.pumpWidget(
@@ -842,4 +1075,18 @@ void main() {
       ['Running', 'Failed', 'Discarded', 'something_new'],
     );
   });
+}
+
+class _System implements SystemAuth {
+  bool says = false;
+  final asked = <String>[];
+
+  @override
+  Future<bool> available() async => true;
+
+  @override
+  Future<bool> authenticate(String reason) async {
+    asked.add(reason);
+    return says;
+  }
 }

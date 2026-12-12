@@ -154,7 +154,7 @@ CC=clang CXX=clang++ cmake --preset fuzz && cmake --build --preset fuzz
 for t in build/fuzz/core/bin/fuzz_*; do n=$(basename "$t"); mkdir -p "build/found/$n"
   "$t" "build/found/$n" $(ls -d "core/fuzz/corpus/$n" 2>/dev/null) -max_total_time=60; done
 
-# The puck's link (clang, 64-bit native_sim).
+# The puck's link (clang 20 or newer: 18 fails to link; 64-bit native_sim).
 ZEPHYR_TOOLCHAIN_VARIANT=host/llvm west build --no-sysbuild -b native_sim/native/64 \
   firmware/tests/fuzz -d build/fw-fuzz
 mkdir -p build/found/fw && build/fw-fuzz/zephyr/zephyr.exe build/found/fw firmware/tests/fuzz/corpus -max_total_time=60

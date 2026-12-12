@@ -241,6 +241,8 @@ TEST(CurlClient, Failures) {
         "http://localhost@example.com/", "http://[2001:db8::1]/", "example.com"}) {
     EXPECT_EQ(client.Post(To(url), {}).error(), http::Error::kTls) << url;
   }
+  // Allowed, but curl rejects it (port out of range): any other curl error.
+  EXPECT_EQ(client.Post(To("http://127.0.0.1:99999/"), {}).error(), http::Error::kOther);
 
   MockServer silent({});  // holds every connection without answering
   const auto start = std::chrono::steady_clock::now();

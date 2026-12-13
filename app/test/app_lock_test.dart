@@ -419,6 +419,14 @@ void main() {
     final tools = ActionTools(moves, ActionRunner(moves, registry), registry);
     expect(await tools.unlock(context, 'x'), isTrue);
   });
+
+  // Not const, as widget_test.dart's app: the router and Settings build these
+  // as compile-time constants, so with the suite compiled together their
+  // constructors only sometimes counted as run (coverage).
+  test('the lock screen and its switch, built at run time', () {
+    expect(LockPage(key: UniqueKey()).key, isA<UniqueKey>());
+    expect(AppLockTile(key: UniqueKey()).key, isA<UniqueKey>());
+  });
 }
 
 class _SlowLock extends AppLock {

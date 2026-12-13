@@ -132,6 +132,12 @@ jobs:
           # libmpv: media_kit, which plays recordings.
           sudo apt-get install -yq ninja-build clang-20 libgtk-3-dev libsecret-1-dev libmpv-dev xvfb
           echo /usr/lib/llvm-20/bin >>"$GITHUB_PATH"
+      # flutter-action unpacks the SDK with unzip, which the windows-latest
+      # image stopped shipping (image 20261207).
+      - name: Install tools (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: command -v unzip || choco install unzip -y --no-progress
       - name: Install tools (macOS)
         if: runner.os == 'macOS'
         run: command -v ninja || brew install ninja

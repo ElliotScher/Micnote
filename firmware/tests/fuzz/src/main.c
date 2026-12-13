@@ -12,7 +12,9 @@
  *                with the stored link key, so the session is sealed; the
  *                rest is records of [length, 2 bytes LE][frame body], each
  *                sent as a correctly sealed frame. So the fuzzer reaches
- *                every handler a paired host can, without forging tags.
+ *                every handler a paired host can, without forging tags. A
+ *                Hello among them goes out plain, as a host sends it, and
+ *                ends the input: it ends the session.
  *
  * Oracles, beyond the sanitizers: whatever the puck sends back parses
  * (sealed, in the session) and answers a request; and a stranger never gets
@@ -172,9 +174,20 @@ static bool log_in(void)
     return true;
 }
 
-/* A frame body from the fuzzer, framed and sealed as host_a would. */
+/* A frame body from the fuzzer, framed and sealed as host_a would. A Hello
+ * goes out plain, as a host sends it, and ends the session: the puck answers
+ * it plain and is unsealed from then on. Returns 1 then, since the rest of
+ * the input would only be a stranger's bytes, which the other mode covers. */
 static int send_sealed(const uint8_t *body, size_t len)
 {
+    /* Whatever req_id the body carries, its answers are to it. */
+    micnote_v1_Frame peek = micnote_v1_Frame_init_zero;
+    pb_istream_t in = pb_istream_from_buffer(body, len);
+    const bool parsed = pb_decode(&in, micnote_v1_Frame_fields, &peek);
+    const bool hello = parsed && peek.which_body == micnote_v1_Frame_hello_tag;
+
+    last_req_id = parsed ? peek.req_id : 0;
+
     size_t n = 0;
 
     /* The varint length prefix. */
@@ -186,15 +199,17 @@ static int send_sealed(const uint8_t *body, size_t len)
     } while (v > 0);
     memcpy(&wire[n], body, len);
     n += len;
+    if (hello) {
+        host_sealed = false;
+        mn_framer_require_tags(&host_framer, NULL, NULL);
+        const int ret = mn_link_rx(&link, wire, n);
+
+        return ret < 0 ? ret : 1;
+    }
     if (mn_frame_tag(host_tx, host_tx_count++, wire, n, &wire[n]) != 0) {
         return -EIO;
     }
     n += MN_FRAME_TAG_SIZE;
-    /* Whatever req_id the body carries, its answers are to it. */
-    micnote_v1_Frame peek = micnote_v1_Frame_init_zero;
-    pb_istream_t in = pb_istream_from_buffer(body, len);
-
-    last_req_id = pb_decode(&in, micnote_v1_Frame_fields, &peek) ? peek.req_id : 0;
     return mn_link_rx(&link, wire, n);
 }
 
@@ -265,8 +280,8 @@ static void run_one(const uint8_t *data, size_t len)
             if (n > len - at || n > micnote_v1_Frame_size) {
                 break;
             }
-            if (send_sealed(&data[at], n) < 0) {
-                break; /* the puck dropped the link */
+            if (send_sealed(&data[at], n) != 0) {
+                break; /* the puck dropped the link, or a Hello ended the session */
             }
             at += n;
         }
